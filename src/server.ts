@@ -292,7 +292,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         const rr = loadRanges(studio.store, m, s);
         const want = variables?.map((v) => v.toUpperCase());
         const sel = (want ? rr.filter((r) => want.includes(r.exposure.toUpperCase())) : rr.filter((r) => !r.error)).slice(0, top_n ?? 25);
-        return { step: s.id, title: s.title, profile: s.params.profile, results: sel.map((r) => (r.error ? { exposure: r.exposure, not_estimated: r.error } : rangeView(r))), files: { ranges: path.join(studio.store.outputDir(m, s), "ranges.csv") } };
+        return { step: s.id, title: s.title, profile: s.params.profile, results: sel.map((r) => (r.error ? { exposure: r.exposure, not_estimated: r.error } : rangeView(r, m.population.criteria ? "reference" : "everyone"))), files: { ranges: path.join(studio.store.outputDir(m, s), "ranges.csv") } };
       }
       const rows = loadMeta(studio.store, m, s);
       const mod = chooseModel(m, rows, model);

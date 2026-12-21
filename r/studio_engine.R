@@ -33,7 +33,7 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
 # (scan covers sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 2L, ranges = 1L)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 2L, ranges = 2L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -1007,7 +1007,7 @@ range_load_table <- function(con, e_table, unit, evars, criteria) {
   list(data = out, errors = errs)
 }
 
-range_fit <- function(d, prof, taus = RANGE_TAUS, min_fit_n = 100) {
+range_fit <- function(d, prof, taus = RANGE_TAUS, min_fit_n = 100, newest_year = NA) {
   adult <- prof$age >= 18
   d <- d[if (adult) d$age >= 18 else d$age < 18, , drop = FALSE]
   terms <- c("age", "I(age^2)", "factor(sex)")
@@ -1018,7 +1018,13 @@ range_fit <- function(d, prof, taus = RANGE_TAUS, min_fit_n = 100) {
   n_cycles <- length(unique(d$unit))
   d$w <- d$wt / n_cycles
   similar <- abs(d$age - prof$age) <= 5 & d$sex == prof$sex & (is.na(prof$ethnicity) | d$eth == prof$ethnicity)
-  base <- list(n = nrow(d), n_similar = sum(similar), cycles = paste(sort(unique(d$unit)), collapse = ""), pct_at_min = round(mean(d$lx == min(d$lx)), 3))
+  units <- sort(unique(d$unit))
+  last_year <- if (length(units)) max(SERIES_YEARS[units]) + 1 else NA
+  base <- list(n = nrow(d), n_similar = sum(similar), cycles = paste(units, collapse = ""),
+               years = if (length(units)) sprintf("%d-%d", min(SERIES_YEARS[units]), last_year) else NA_character_,
+               # older than three cycles before the newest data in the database
+               historical = isTRUE(max(SERIES_YEARS[units]) < newest_year - 6),
+               pct_at_min = round(mean(d$lx == min(d$lx)), 3))
   if (nrow(d) < min_fit_n || base$n_similar < 10) return(c(base, list(error = sprintf("too few participants (n = %d, %d like the profile)", nrow(d), base$n_similar))))
   if (!is.na(prof$ethnicity) && !prof$ethnicity %in% d$eth) return(c(base, list(error = "no participants of this ethnicity")))
   if (!prof$sex %in% d$sex) return(c(base, list(error = "no participants of this sex in the reference population")))
@@ -1075,6 +1081,7 @@ studio_ranges <- function(params, out_dir, nhanes_db, atlas_db) {
   con <- con_factory(); on.exit(DBI::dbDisconnect(con), add = TRUE)
   tabs <- range_tables(con, targets, recent, opts$min_n, series)
   if (nrow(tabs) == 0) stop("no exposures with at least ", opts$min_n, " participants in the requested cycles")
+  newest_year <- max(SERIES_YEARS[unique(tabs$series)])
   groups <- split(tabs, tabs$e_table_name)
   studio_log(sprintf("ranges: %d exposures in %d tables", length(unique(tabs$evarname)), length(groups)))
   loaded <- parallel::mclapply(groups, function(g) {
@@ -1088,13 +1095,22 @@ studio_ranges <- function(params, out_dir, nhanes_db, atlas_db) {
     for (v in names(l$data)) data[[v]] <- dplyr::bind_rows(data[[v]], l$data[[v]])
   }
   min_fit_n <- if (is.null(params$min_fit_n)) 100 else as.integer(params$min_fit_n)
-  fits <- parallel::mclapply(names(data), function(v) c(list(exposure = v), range_fit(data[[v]], prof, min_fit_n = min_fit_n)), mc.cores = opts$cores)
+  fits <- parallel::mclapply(names(data), function(v) c(list(exposure = v), range_fit(data[[v]], prof, min_fit_n = min_fit_n, newest_year = newest_year)), mc.cores = opts$cores)
   ranges <- dplyr::bind_rows(lapply(fits, function(f) tibble::as_tibble(f[!vapply(f, is.null, TRUE)])))
   for (col in c("error", "log2_ratio", "p50")) if (!col %in% colnames(ranges)) ranges[[col]] <- if (col == "error") NA_character_ else NA_real_
-  ranges <- ranges |> dplyr::left_join(describe_variables(con, ranges$exposure), by = c("exposure" = "variable"))
+  # exposures skipped at load (categorical, ordinal, too sparse) are rows too, so coverage is visible
+  skipped <- setdiff(unique(errors$exposure), ranges$exposure)
+  if (length(skipped)) ranges <- dplyr::bind_rows(ranges, errors |> dplyr::filter(exposure %in% skipped) |>
+    dplyr::group_by(exposure) |> dplyr::summarise(error = dplyr::first(message), .groups = "drop"))
+  ranges <- ranges |> dplyr::left_join(describe_variables(con, ranges$exposure), by = c("exposure" = "variable")) |>
+    dplyr::mutate(kind = dplyr::case_when(grepl("^DS", exposure) ~ "supplement intake (among people reporting supplements)",
+                                          grepl("^DR", exposure) ~ "dietary intake (24-hour recall)",
+                                          grepl("^PA", exposure) ~ "physical activity",
+                                          TRUE ~ "biomarker or other"))
   links <- range_atlas_links(atlas_db, nhanes_db, ranges$exposure[is.na(ranges$error)], model = if (is.null(params$atlas_model)) 6 else params$atlas_model)
   if (nrow(links)) ranges <- ranges |> dplyr::left_join(links, by = "exposure")
   ranges <- ranges |> dplyr::arrange(!is.na(error), dplyr::desc(abs(log2_ratio)))
+  ranges$below_detection <- is.na(ranges$error) & (dplyr::coalesce(ranges$pct_at_min, 0) >= 0.4 | (!is.na(ranges$p05) & !is.na(ranges$p95) & ranges$p05 >= ranges$p50))
   if (!any(is.na(ranges$error))) stop("no exposure could be fitted: ", paste(utils::head(unique(ranges$error), 3), collapse = "; "),
                                       if (nzchar(opts$criteria)) ". With inclusion criteria, try more cycles (recent_cycles) or a lower min_fit_n." else "")
   write_table(ranges, out_dir, "ranges")

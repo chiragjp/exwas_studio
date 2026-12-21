@@ -170,10 +170,11 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   const { m: prof, step: prStep } = await studio2.newProfileStudy({ profile: { age: 60, sex: "male" }, wait: true });
   assert.equal(studio2.store.lastRun(studio2.store.getStep(prof, prStep.id))?.status, "done", fs.readFileSync(path.join(studio2.store.stepDir(prof, prStep), "log.txt"), "utf8").slice(-1500));
   const prSum = summarizeStep(studio2.store, prof, studio2.store.getStep(prof, prStep.id))!;
-  assert.equal(prSum.extra!.n_exposures, 4, JSON.stringify(prSum.extra));
-  const higher = prSum.extra!.higher_than_everyone as any[];
+  assert.equal((prSum.extra!.coverage as any).estimated, 4, JSON.stringify(prSum.extra));
+  assert.equal(prSum.extra!.compared_with, "everyone");
+  const higher = prSum.extra!.higher_than_reference as any[];
   assert.equal(higher[0].exposure, "LBXBPB", JSON.stringify(prSum.extra)); // planted: lead rises with age, higher in men
-  assert.ok(higher[0].fold_vs_everyone > 1.1 && higher[0].p05 < higher[0].median && higher[0].median < higher[0].p95);
+  assert.ok(higher[0].fold_vs_reference > 1.1 && higher[0].p05 < higher[0].median && higher[0].median < higher[0].p95);
   await assert.rejects(studio2.addAnalysis(prof, { type: "scan", title: "x", rationale: "x", prespecified: true, params: {}, run: false }));
   // a restricted reference population (pregnant women), one exposure, more cycles
   const { m: pg, step: pgs } = await studio2.newProfileStudy({ profile: { age: 30, sex: "female" }, criteria: "RIDEXPRG == 1", populationLabel: "pregnant women", targets: ["LBXBPB"], recentCycles: 6, minFitN: 60 });

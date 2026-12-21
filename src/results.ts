@@ -113,6 +113,10 @@ export interface RangeRow {
   n: number;
   n_similar: number;
   cycles: string;
+  years?: string;
+  historical?: boolean;
+  kind?: string;
+  below_detection?: boolean;
   pct_at_min: number;
   p05?: number;
   p25?: number;
@@ -130,16 +134,26 @@ export interface RangeRow {
 
 const sig = (x: number | null | undefined, d = 3) => (x === null || x === undefined || !Number.isFinite(x) ? null : Number(x.toPrecision(d)));
 
-export function rangeView(r: RangeRow) {
+export function rangeView(r: RangeRow, comparedWith = "everyone") {
+  const floor = r.below_detection === true;
+  const cautions = [
+    floor ? `mostly below detection: ${Math.round(r.pct_at_min * 100)}% at the lowest value, so the percentiles are not a real range` : "",
+    r.historical ? `historical: most recent data ${r.years}` : "",
+    r.n_similar < 50 ? `only ${r.n_similar} participants like this profile` : "",
+    (r.p95 ?? 0) > 100 * (r.p50 ?? Infinity) ? "very skewed (likely two groups, e.g. users and non-users): read the percentiles, not the median" : "",
+    r.kind?.startsWith("supplement") ? "a dose among people who report taking supplements, not an exposure level" : "",
+  ].filter(Boolean);
   return {
     exposure: r.exposure,
     description: r.description,
-    p05: sig(r.p05), p25: sig(r.p25), median: sig(r.p50), p75: sig(r.p75), p95: sig(r.p95),
-    everyone_median: sig(r.population_p50),
-    fold_vs_everyone: r.log2_ratio === undefined || r.log2_ratio === null ? null : sig(2 ** r.log2_ratio, 2),
-    n: r.n, n_like_profile: r.n_similar, cycles: r.cycles,
+    kind: r.kind,
+    years: r.years ?? r.cycles,
+    ...(floor ? { median: sig(r.p50) } : { p05: sig(r.p05), p25: sig(r.p25), median: sig(r.p50), p75: sig(r.p75), p95: sig(r.p95) }),
+    [`${comparedWith.replace(/\W+/g, "_")}_median`]: sig(r.population_p50),
+    fold_vs_reference: r.log2_ratio === undefined || r.log2_ratio === null ? null : sig(2 ** r.log2_ratio, 2),
+    n: r.n, n_like_profile: r.n_similar,
     share_at_lowest_value: r.pct_at_min,
-    caution: [r.n_similar < 50 ? `only ${r.n_similar} participants like this profile` : "", r.pct_at_min >= 0.5 ? `${Math.round(r.pct_at_min * 100)}% at the lowest value (likely below detection)` : ""].filter(Boolean).join("; ") || undefined,
+    caution: cautions.length ? cautions.join("; ") : undefined,
     atlas_phenotypes: r.atlas_top_descriptions ? `${r.atlas_n_phenotypes_fdr} FDR phenotypes in the atlas, e.g. ${r.atlas_top_descriptions}` : undefined,
   };
 }
@@ -154,20 +168,36 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
     if (!rr.length) return null;
     const ok = rr.filter((r) => !r.error);
     const targets = (step.params.targets as string[] | undefined) ?? [];
-    const reliable = ok.filter((r) => r.n_similar >= 50 && r.pct_at_min < 0.5);
+    const ref = m.population.criteria ? `everyone in the reference population (${m.population.label})` : "everyone";
+    const refKey = m.population.criteria ? "reference" : "everyone";
+    const view = (r: RangeRow) => rangeView(r, refKey);
+    const reliable = ok.filter((r) => r.n_similar >= 50 && !r.below_detection && !r.kind?.startsWith("supplement") && !r.historical);
+    const reasons = rr.filter((r) => r.error).reduce<Record<string, number>>((acc, r) => {
+      const k = String(r.error).replace(/\(.*\)/, "").replace(/: .*/, "").trim();
+      acc[k] = (acc[k] ?? 0) + 1;
+      return acc;
+    }, {});
     return {
       step: step.id, type: step.type, model: 0, models_available: [], n_tests: ok.length,
       n_fdr05: 0, n_bonferroni05: 0, n_nominal05: 0, top: [],
       extra: {
         profile: (step.params.profile as Record<string, unknown>) ?? m.anchor.profile,
-        n_exposures: ok.length,
-        n_not_estimated: rr.length - ok.length,
-        note: "Percentiles are for people with this profile (survey-weighted quantile regression on the log scale, most recent cycles that measured each exposure). fold_vs_everyone compares the profile's median with the median of everyone in the reference population. These are population ranges, not a prediction for one person.",
+        compared_with: ref,
+        coverage: {
+          considered: rr.length,
+          estimated: ok.length,
+          mostly_below_detection: ok.filter((r) => r.below_detection).length,
+          historical_only: ok.filter((r) => r.historical).length,
+          supplements: ok.filter((r) => r.kind?.startsWith("supplement")).length,
+          not_estimated: reasons,
+        },
+        note: `Percentiles are for people with this profile (survey-weighted quantile regression on the log scale, in the most recent cycles that measured each exposure; see years). fold_vs_reference compares the profile's median with the median of ${ref}. These are population ranges, not a prediction for one person. The higher/lower lists leave out exposures mostly below detection, supplement doses, exposures whose latest data are more than three cycles older than the newest, and profiles with fewer than 50 similar participants.`,
         ...(targets.length && targets.length <= topN * 3
-          ? { ranges: ok.map(rangeView) }
+          ? { ranges: ok.map(view) }
           : {
-              higher_than_everyone: reliable.filter((r) => (r.log2_ratio ?? 0) > 0).slice(0, topN).map(rangeView),
-              lower_than_everyone: reliable.filter((r) => (r.log2_ratio ?? 0) < 0).slice(0, topN).map(rangeView),
+              higher_than_reference: reliable.filter((r) => (r.log2_ratio ?? 0) > 0).slice(0, topN).map(view),
+              lower_than_reference: reliable.filter((r) => (r.log2_ratio ?? 0) < 0).slice(0, topN).map(view),
+              supplements_among_users: ok.filter((r) => r.kind?.startsWith("supplement") && !r.below_detection).slice(0, 5).map(view),
             }),
         not_estimated: rr.filter((r) => r.error).slice(0, 10).map((r) => ({ exposure: r.exposure, reason: r.error })),
       },
