@@ -150,6 +150,22 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       n_with_literature: ev.filter((r) => Number(r.n_records) > 0).length,
       n_externally_supported: ev.filter((r) => r.externally_supported === true).length,
       n_externally_contradicted: ev.filter((r) => r.externally_contradicted === true).length,
+      // Absence of literature only means something where the atlas covers both variables.
+      n_atlas_can_answer: ev.filter((r) => r.atlas_can_answer === true).length,
+      n_not_covered: ev.filter((r) => r.atlas_can_answer === false).length,
+      n_with_related_outcome_literature: ev.filter((r) => Number(r.n_related_records) > 0).length,
+      coverage: ev.reduce<Record<string, number>>((acc, r) => {
+        const k = String(r.coverage ?? "unknown");
+        acc[k] = (acc[k] ?? 0) + 1;
+        return acc;
+      }, {}),
+      not_covered: ev.filter((r) => r.atlas_can_answer === false).slice(0, topN).map((r) => ({
+        target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype, coverage: r.coverage,
+      })),
+      related_outcome_literature: ev.filter((r) => Number(r.n_related_records) > 0).slice(0, topN).map((r) => ({
+        target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
+        related_phenotypes: r.related_phenotypes, papers: r.n_related_papers, external_papers: r.n_related_external_papers,
+      })),
       evidence: ev.filter((r) => Number(r.n_records) > 0).slice(0, topN).map((r) => ({
         target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
         description: m.anchor.type === "phenotype" ? r.exposure_desc : r.phenotype_desc,

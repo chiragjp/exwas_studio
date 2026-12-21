@@ -43,6 +43,8 @@ export interface RunRecord {
   pid?: number;
   data_fingerprint: DataFingerprint;
   engine_sha256: string;
+  /** Statistics version of the step's family in the pinned engine (see STUDIO_STATS_VERSION). */
+  stats_version?: number;
   source_run_id?: string;
   error?: string;
 }
@@ -212,6 +214,11 @@ export class StudyStore {
     }
   }
 
+  /** STUDIO_STATS_VERSION of the pinned engine, by step family. Runs from before it existed count as 1. */
+  statsVersion(m: StudyManifest, type: StepType): number {
+    return statsVersionFrom(fs.readFileSync(path.join(this.dir(m.id), "engine", "studio_engine.R"), "utf8"), type);
+  }
+
   engineSha(m: StudyManifest): string {
     return sha256File(path.join(this.dir(m.id), "engine", "studio_engine.R"));
   }
@@ -330,4 +337,16 @@ ok <- tryCatch({ studio_run_step(step_dir); TRUE },
 if (ok) write_status("done")
 quit(status = if (ok) 0 else 1)
 `;
+}
+
+export function statsFamily(type: StepType): "atlas_seed" | "scan" | "replication" | "evidence" {
+  return type === "atlas_seed" || type === "replication" || type === "evidence" ? type : "scan";
+}
+
+export function statsVersionFrom(engineSource: string, type: StepType): number {
+  const block = /STUDIO_STATS_VERSION\s*<-\s*list\(([^)]*)\)/.exec(engineSource);
+  if (!block) return 1;
+  const fam = statsFamily(type);
+  const m = new RegExp(`\\b${fam}\\s*=\\s*(\\d+)`).exec(block[1]);
+  return m ? Number(m[1]) : 1;
 }

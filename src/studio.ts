@@ -10,7 +10,7 @@ import { changedInputs, dataFingerprint, shortFingerprint } from "./fingerprint.
 import { renderManuscript } from "./paper.js";
 import { compareMeta, chooseModel, loadMeta, type MetaRow } from "./results.js";
 import { isRunning, startRun, syncStudy } from "./runner.js";
-import { nowIso, StudyStore, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
+import { nowIso, statsFamily, StudyStore, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
 
 export interface CatalogEntry {
   variable: string;
@@ -174,6 +174,7 @@ export class Studio {
         out.filter = p.filter ?? "fdr";
         if (p.source_model) out.model = p.source_model;
         out.max_targets = p.max_targets ?? 100;
+        if (p.related_outcomes === false) out.related_outcomes = false;
         break;
       }
       default:
@@ -206,8 +207,11 @@ export class Studio {
         const srcRun = this.store.lastRun(src, "done");
         if (srcRun && srcRun.run_id !== last.source_run_id) reasons.push(`source ${src.id} was re-run`);
       }
-      const engineNow = this.store.engineSha(m);
-      if (last.engine_sha256 && last.engine_sha256 !== engineNow) reasons.push(`engine updated (${last.engine_sha256.slice(0, 8)} → ${engineNow.slice(0, 8)})`);
+      // Only a change to the statistics (a bumped STUDIO_STATS_VERSION) makes a step stale;
+      // engine edits that cannot change numbers (docs, messages, other step families) do not.
+      const statsNow = this.store.statsVersion(m, step.type);
+      const statsThen = last.stats_version ?? 1;
+      if (statsThen !== statsNow) reasons.push(`engine statistics updated (${statsFamily(step.type)} v${statsThen} → v${statsNow})`);
       if (opts.force && !reasons.length) reasons.push("forced");
       if (!reasons.length) {
         report.push({ step: step.id, type: step.type, reasons, action: "up to date" });
@@ -266,7 +270,7 @@ export class Studio {
     fs.mkdirSync(path.dirname(backup), { recursive: true });
     fs.cpSync(path.join(dir, "engine"), backup, { recursive: true });
     this.store.pinEngine(dir);
-    this.store.journal(m, "note", `Engine upgraded ${from.slice(0, 8)} → ${to.slice(0, 8)}; previous engine kept in ${path.relative(dir, backup)}. Steps run with the old engine are stale until refreshed.`);
+    this.store.journal(m, "note", `Engine upgraded ${from.slice(0, 8)} → ${to.slice(0, 8)}; previous engine kept in ${path.relative(dir, backup)}. Steps whose statistics version changed are stale until refreshed.`);
     this.store.save(m);
     return { changed: true, from, to, backup };
   }

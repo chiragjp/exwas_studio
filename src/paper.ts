@@ -193,7 +193,7 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
       case "vibration":
         return `${tag} (step ${s.id}): vibration of effects was assessed by re-estimating associations across ${models ?? "all nine atlas adjustment models"}.`;
       case "evidence":
-        return `${tag} (step ${s.id}): associations passing ${pr.filter ?? "fdr"} in step ${pr.source_step_id} were compared with the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com), matching NHANES variables to atlas entities by identifier or shared ontology term. For each association we counted papers and independent cohorts and the direction reported; findings were considered externally supported when non-NHANES studies (≥2 papers and ≥2 cohorts) agreed with the NHANES direction in ≥60% of records.`;
+        return `${tag} (step ${s.id}): associations passing ${pr.filter ?? "fdr"} in step ${pr.source_step_id} were compared with the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com), matching NHANES variables to atlas entities by identifier or shared ontology term. For each association we counted papers and independent cohorts and the direction reported; findings were considered externally supported when non-NHANES studies (≥2 papers and ≥2 cohorts) agreed with the NHANES direction in ≥60% of records. Where the atlas had no entity, or no literature, for the exposure or the phenotype, the association was reported as not covered rather than as lacking evidence${pr.related_outcomes === false ? "" : "; literature on related outcomes (listed in the entity map) was reported separately and not counted as support"}.`;
       default:
         return null;
     }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { renderText } from "../paper.js";
 import { compareMeta, summarizeMeta, vibration, type MetaRow } from "../results.js";
 import { searchCatalog } from "../studio.js";
-import { slugify, validateCriteria, type Step, type StudyManifest } from "../study.js";
+import { slugify, statsVersionFrom, validateCriteria, type Step, type StudyManifest } from "../study.js";
 
 const m = { anchor: { type: "phenotype", variable: "LBXGLU" }, primary_model: 6 } as unknown as StudyManifest;
 const step = { id: "s02", type: "scan" } as Step;
@@ -75,4 +75,13 @@ test("catalog search ranks codes and words", () => {
   assert.equal(searchCatalog(cat, "fasting glucose")[0].variable, "LBXGLU");
   assert.deepEqual(searchCatalog(cat, "cadmium urine").map((c) => c.variable)[0], "URXUCD");
   assert.equal(searchCatalog(cat, "cadmium", "phenotype").length, 0);
+});
+
+test("statistics versions are read per step family", () => {
+  const src = 'STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 3L, replication = 1L, evidence = 2L)';
+  assert.equal(statsVersionFrom(src, "scan"), 3);
+  assert.equal(statsVersionFrom(src, "vibration"), 3);
+  assert.equal(statsVersionFrom(src, "evidence"), 2);
+  assert.equal(statsVersionFrom(src, "atlas_seed"), 1);
+  assert.equal(statsVersionFrom("# no versions", "scan"), 1);
 });

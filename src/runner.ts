@@ -66,6 +66,7 @@ export async function startRun(store: StudyStore, m: StudyManifest, step: Step, 
     status: "running",
     data_fingerprint: dataFingerprint(cfg),
     engine_sha256: store.engineSha(m),
+    stats_version: store.statsVersion(m, step.type),
     source_run_id: sourceRunId,
   };
 

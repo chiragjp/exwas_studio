@@ -29,7 +29,8 @@ if (spec$kind == "volcano") {
     geom_point(size = 1.4, alpha = .8) +
     geom_hline(yintercept = -log10(0.05), linetype = 3, colour = "grey50") +
     (if (requireNamespace("ggrepel", quietly = TRUE))
-       ggrepel::geom_text_repel(data = top, aes(label = label), size = 2.3, max.overlaps = Inf, min.segment.length = 0, show.legend = FALSE)
+       ggrepel::geom_text_repel(data = top, aes(label = label), size = 2.3, max.overlaps = Inf, min.segment.length = 0, show.legend = FALSE,
+                                box.padding = 0.45, point.padding = 0.3, force = 2, force_pull = 0.5, segment.size = 0.25, segment.colour = "grey55", seed = 1)
      else geom_text(data = top, aes(label = label), size = 2.3, vjust = -0.6, check_overlap = TRUE, show.legend = FALSE)) +
     scale_x_continuous(expand = expansion(mult = 0.25)) +
     scale_colour_manual(values = fdr_cols, name = NULL) +

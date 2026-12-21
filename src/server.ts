@@ -182,6 +182,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         filter: z.enum(["fdr", "bonferroni", "nominal", "all"]).optional().describe("For evidence: which hits of the source step (default fdr)"),
         source_model: z.number().int().min(1).max(9).optional().describe("For evidence: model of the source step (default primary)"),
         max_targets: z.number().int().optional().describe("For evidence: at most this many hits (default 100)"),
+        related_outcomes: z.boolean().optional().describe("For evidence: also report literature on related outcomes from the entity map (labelled related, never counted as support). Default true"),
         discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
         replication: z.array(z.string()).optional().describe("For replication: replication cycles"),
         quantile_breaks: z.array(z.number()).optional(),

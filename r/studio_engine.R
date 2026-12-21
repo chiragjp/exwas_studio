@@ -28,7 +28,12 @@ suppressPackageStartupMessages({
   library(jsonlite)
 })
 
-STUDIO_ENGINE_VERSION <- "0.1.0"
+STUDIO_ENGINE_VERSION <- "0.2.0"
+
+# Statistics versions, one per step family. Bump a family's number only when a change
+# can alter its numbers; the studio marks steps stale on these, not on any engine edit.
+# (scan covers stratified, sensitivity, dose_response and vibration.)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, replication = 1L, evidence = 2L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -407,11 +412,16 @@ write_table <- function(tab, out_dir, name) {
   jsonlite::write_json(tab, file.path(out_dir, paste0(name, ".json")), dataframe = "rows", na = "null", digits = NA, auto_unbox = TRUE)
 }
 
+stats_family <- function(type) {
+  if (is.null(type) || !type %in% names(STUDIO_STATS_VERSION)) "scan" else type
+}
+
 write_run_info <- function(out_dir, params, extra = list()) {
   pkgs <- c("nhanespewas", "survey", "dplyr", "DBI", "RSQLite")
   versions <- vapply(pkgs, function(p) tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_), "")
   info <- c(list(
     engine_version = STUDIO_ENGINE_VERSION,
+    stats_version = STUDIO_STATS_VERSION[[stats_family(params$type)]],
     r_version = R.version.string,
     platform = R.version$platform,
     packages = as.list(versions),
@@ -653,47 +663,100 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
   pairs <- hits |> dplyr::transmute(pair_id = dplyr::row_number(), ex_code = exposure, ph_code = phenotype)
   pairs_csv <- file.path(out_dir, "pairs.csv"); utils::write.csv(pairs, pairs_csv, row.names = FALSE)
   map_csv <- file.path(getOption("exwas_studio.engine_dir", "."), "evidence_entity_map.csv")
-  if (!file.exists(map_csv)) { map_csv <- file.path(out_dir, "entity_map.csv"); utils::write.csv(tibble(nhanes_code = "", entity_id = ""), map_csv, row.names = FALSE) }
+  if (!file.exists(map_csv)) { map_csv <- file.path(out_dir, "entity_map.csv"); utils::write.csv(tibble(nhanes_code = "", entity_id = "", relation = ""), map_csv, row.names = FALSE) }
+  # Older maps have no relation column: every row is then an exact ("same") match.
+  map_tab <- utils::read.csv(map_csv, stringsAsFactors = FALSE, colClasses = "character")
+  if (!"relation" %in% names(map_tab)) map_tab$relation <- "same"
+  map_tab$relation[is.na(map_tab$relation) | map_tab$relation == ""] <- "same"
+  use_related <- !isFALSE(params$related_outcomes)
+  if (!use_related) map_tab <- map_tab[map_tab$relation == "same", , drop = FALSE]
+  map_used <- file.path(out_dir, "entity_map_used.csv"); utils::write.csv(map_tab, map_used, row.names = FALSE)
   q <- function(x) gsub("'", "''", normalizePath(x, mustWork = FALSE))
-  sql <- sprintf("
+  ctes <- sprintf("
     WITH pairs AS (SELECT * FROM read_csv_auto('%1$s', all_varchar = true)),
          emap AS (SELECT * FROM read_csv_auto('%2$s', all_varchar = true)),
          ent AS (SELECT entity_id, ontology_curie FROM read_parquet('%3$s')),
          exids AS (
-           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie FROM pairs p JOIN ent e ON e.entity_id = 'ATX-' || p.ex_code
-           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie FROM pairs p JOIN emap m ON m.nhanes_code = p.ex_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
+           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie, 'same' AS relation FROM pairs p JOIN ent e ON e.entity_id = 'ATX-' || p.ex_code
+           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie, m.relation FROM pairs p JOIN emap m ON m.nhanes_code = p.ex_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
          phids AS (
-           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie FROM pairs p JOIN ent e ON e.entity_id = 'ATO-' || p.ph_code
-           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie FROM pairs p JOIN emap m ON m.nhanes_code = p.ph_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
-         a AS (SELECT * FROM read_parquet('%4$s') WHERE evidence_source = 'literature')
-    SELECT DISTINCT CAST(x.pair_id AS INTEGER) AS pair_id, a.assoc_id, a.exposure_id, a.exposure, a.phenotype_id, a.phenotype,
+           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie, 'same' AS relation FROM pairs p JOIN ent e ON e.entity_id = 'ATO-' || p.ph_code
+           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie, m.relation FROM pairs p JOIN emap m ON m.nhanes_code = p.ph_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
+         a AS (SELECT * FROM read_parquet('%4$s') WHERE evidence_source = 'literature')", q(pairs_csv), q(map_used), q(ent_file), q(ass_file))
+  ex_match <- "(a.exposure_id = x.entity_id OR (x.curie IS NOT NULL AND a.exposure_curie = x.curie))"
+  ph_match <- "(a.phenotype_id = y.entity_id OR (y.curie IS NOT NULL AND a.phenotype_curie = y.curie))"
+  sql <- paste0(ctes, sprintf("
+    SELECT CAST(x.pair_id AS INTEGER) AS pair_id, a.assoc_id, a.exposure_id, a.exposure, a.phenotype_id, a.phenotype,
            a.metric, a.estimate, a.ci_lower, a.ci_upper, a.direction, a.passed_fdr, a.paper_id, a.citation, a.doi, a.year,
-           a.cohort, a.cohort_kind, a.nhanes_based
+           a.cohort, a.cohort_kind, a.nhanes_based,
+           CASE WHEN bool_and(x.relation <> 'same' OR y.relation <> 'same') THEN 'related' ELSE 'same' END AS match_type
     FROM a
-    JOIN exids x ON (a.exposure_id = x.entity_id OR (x.curie IS NOT NULL AND a.exposure_curie = x.curie))
-    JOIN phids y ON y.pair_id = x.pair_id AND (a.phenotype_id = y.entity_id OR (y.curie IS NOT NULL AND a.phenotype_curie = y.curie))
-    ORDER BY pair_id, year", q(pairs_csv), q(map_csv), q(ent_file), q(ass_file))
-  writeLines(sql, file.path(out_dir, "evidence_query.sql"))
+    JOIN exids x ON %s
+    JOIN phids y ON y.pair_id = x.pair_id AND %s
+    GROUP BY ALL ORDER BY pair_id, year", ex_match, ph_match))
+  # Coverage: can the atlas answer this question at all? A pair is only "no studies"
+  # when both its exposure and its phenotype are present in the literature layer.
+  cov_sql <- paste0(ctes, sprintf("
+    SELECT CAST(p.pair_id AS INTEGER) AS pair_id,
+      EXISTS (SELECT 1 FROM exids x WHERE x.pair_id = p.pair_id) AS exposure_mapped,
+      EXISTS (SELECT 1 FROM phids y WHERE y.pair_id = p.pair_id) AS phenotype_mapped,
+      EXISTS (SELECT 1 FROM exids x JOIN a ON %s WHERE x.pair_id = p.pair_id) AS exposure_in_literature,
+      EXISTS (SELECT 1 FROM phids y JOIN a ON %s WHERE y.pair_id = p.pair_id AND y.relation = 'same') AS phenotype_in_literature,
+      EXISTS (SELECT 1 FROM phids y JOIN a ON %s WHERE y.pair_id = p.pair_id AND y.relation <> 'same') AS related_phenotype_in_literature
+    FROM pairs p ORDER BY pair_id", ex_match, ph_match, ph_match))
+  writeLines(c(sql, ";", cov_sql, ";"), file.path(out_dir, "evidence_query.sql"))
   rec <- evidence_query(sql, file.path(out_dir, "records_raw.csv"))
-  rec$nhanes_based <- as.logical(rec$nhanes_based)
+  cov <- evidence_query(cov_sql, file.path(out_dir, "coverage_raw.csv"))
+  for (v in setdiff(names(cov), "pair_id")) cov[[v]] <- as.logical(cov[[v]])
+  cov$pair_id <- as.integer(cov$pair_id)
+  if (nrow(rec)) {
+    rec$nhanes_based <- as.logical(rec$nhanes_based)
+    rec$pair_id <- as.integer(rec$pair_id)
+  } else {
+    rec <- tibble::tibble(pair_id = integer(), paper_id = character(), cohort = character(), cohort_kind = character(),
+                          direction = character(), passed_fdr = logical(), metric = character(), nhanes_based = logical(), match_type = character(),
+                          phenotype = character())
+  }
+  same <- rec |> dplyr::filter(match_type == "same")
+  related <- rec |> dplyr::filter(match_type == "related")
 
-  all_ev <- summarise_evidence(rec)
-  ext_ev <- summarise_evidence(rec |> dplyr::filter(!nhanes_based))
+  all_ev <- summarise_evidence(same)
+  ext_ev <- summarise_evidence(same |> dplyr::filter(!nhanes_based))
   names(ext_ev)[-1] <- paste0("external_", names(ext_ev)[-1])
+  rel_ev <- related |> dplyr::group_by(pair_id) |> dplyr::summarise(
+    n_related_records = dplyr::n(), n_related_papers = dplyr::n_distinct(paper_id),
+    n_related_external_papers = dplyr::n_distinct(paper_id[!nhanes_based]),
+    related_phenotypes = paste(sort(unique(phenotype)), collapse = ";"), .groups = "drop")
   out <- hits |>
     dplyr::mutate(pair_id = dplyr::row_number(), nhanes_direction = ifelse(estimate > 0, "positive", "negative")) |>
-    dplyr::left_join(all_ev, by = "pair_id") |> dplyr::left_join(ext_ev, by = "pair_id") |>
+    dplyr::left_join(cov, by = "pair_id") |>
+    dplyr::left_join(all_ev, by = "pair_id") |> dplyr::left_join(ext_ev, by = "pair_id") |> dplyr::left_join(rel_ev, by = "pair_id") |>
     dplyr::mutate(
       n_records = dplyr::coalesce(n_records, 0L),
-      external_label = dplyr::coalesce(external_label, "no literature"),
-      label = dplyr::coalesce(label, "no literature"),
+      n_related_records = dplyr::coalesce(n_related_records, 0L),
+      coverage = dplyr::case_when(
+        n_records > 0 ~ "studies found",
+        !exposure_mapped & !phenotype_mapped ~ "neither variable mapped to the atlas",
+        !exposure_mapped ~ "exposure not mapped to the atlas",
+        !phenotype_mapped ~ "phenotype not mapped to the atlas",
+        !exposure_in_literature & !phenotype_in_literature ~ "neither variable studied in the atlas literature",
+        !exposure_in_literature ~ "exposure not studied in the atlas literature",
+        !phenotype_in_literature ~ "phenotype not studied in the atlas literature",
+        TRUE ~ "no studies of this pair"),
+      # Only "no studies of this pair" is an informative absence; the rest say the atlas cannot answer.
+      atlas_can_answer = coverage %in% c("studies found", "no studies of this pair"),
+      external_label = dplyr::coalesce(external_label, ifelse(atlas_can_answer, "no literature", "not covered")),
+      label = dplyr::coalesce(label, ifelse(atlas_can_answer, "no literature", "not covered")),
       externally_supported = !is.na(external_dominant) & external_dominant == nhanes_direction & external_label %in% c("strong", "partial"),
       externally_contradicted = !is.na(external_dominant) & external_dominant != nhanes_direction & external_dominant != "null" & external_label %in% c("strong", "partial"))
   write_table(out, out_dir, "evidence")
   write_table(rec, out_dir, "evidence_records")
   write_table(hits, out_dir, "meta")
+  coverage_counts <- as.list(table(factor(out$coverage)))
   write_run_info(out_dir, params, list(source_step = basename(source_dir), evidence_dir = basename(pq),
-                                       n_targets = nrow(hits), n_with_literature = sum(out$n_records > 0)))
+                                       n_targets = nrow(hits), n_with_literature = sum(out$n_records > 0),
+                                       n_atlas_can_answer = sum(out$atlas_can_answer), n_with_related = sum(out$n_related_records > 0),
+                                       coverage = coverage_counts, related_outcomes = use_related))
   invisible(out)
 }
 

@@ -72,8 +72,20 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
 
   // literature triangulation (Exposome Evidence Atlas)
   if (hasPyDuck) {
+    // a study-local 'related outcome' map row: glucose -> type 2 diabetes
+    const mapFile = path.join(studio.store.dir(m.id), "engine", "evidence_entity_map.csv");
+    const mapOrig = fs.readFileSync(mapFile, "utf8");
+    fs.appendFileSync(mapFile, "LBXGLU,EAO-0003,related,test only\n");
     const ev = await run("evidence", "Literature evidence for hits", { source_step_id: scan.id, filter: "fdr" });
+    fs.writeFileSync(mapFile, mapOrig);
     const evs = summarizeStep(studio.store, m, ev)!;
+    const cov = evs.extra!.coverage as Record<string, number>;
+    assert.equal(Object.values(cov).reduce((a, b) => a + b, 0), evs.extra!.n_targets);
+    assert.ok(Number(evs.extra!.n_atlas_can_answer) >= 1, JSON.stringify(evs.extra));
+    assert.equal(Number(evs.extra!.n_atlas_can_answer) + Number(evs.extra!.n_not_covered), evs.extra!.n_targets);
+    // related-outcome literature is reported, but never counted as papers or support
+    const rel = (evs.extra!.related_outcome_literature as any[]).find((r) => r.target === "LBXBCD");
+    assert.ok(rel && rel.papers === 1 && rel.external_papers === 1, JSON.stringify(evs.extra));
     assert.equal(evs.extra!.n_externally_supported, 1, JSON.stringify(evs.extra));
     const row = (evs.extra!.evidence as any[])[0];
     assert.equal(row.target, "LBXBCD");
@@ -119,9 +131,17 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
 
   // engine pinning: nothing to upgrade; a changed pinned engine makes steps stale
   assert.equal(studio2.upgradeEngine(m2).changed, false);
-  fs.appendFileSync(path.join(studio2.store.dir(m.id), "engine", "studio_engine.R"), "\n# local edit\n");
+  // an edit that does not touch the statistics leaves every step up to date
+  const pinned = path.join(studio2.store.dir(m.id), "engine", "studio_engine.R");
+  fs.appendFileSync(pinned, "\n# local edit\n");
   report = await studio2.refresh(m2, { checkOnly: true, force: false });
-  assert.ok(report.some((x) => x.reasons.some((r) => r.startsWith("engine updated"))), JSON.stringify(report));
+  assert.ok(report.every((x) => x.action !== "stale"), JSON.stringify(report));
+  // bumping the scan statistics version makes scan-family steps stale, not the atlas seed or evidence
+  fs.writeFileSync(pinned, fs.readFileSync(pinned, "utf8").replace(/scan = (\d+)L/, (_s, n) => `scan = ${Number(n) + 1}L`));
+  report = await studio2.refresh(m2, { checkOnly: true, force: false });
+  const statsStale = report.filter((x) => x.reasons.some((r) => r.startsWith("engine statistics updated")));
+  assert.ok(statsStale.length >= 4, JSON.stringify(report));
+  assert.ok(statsStale.every((x) => !["atlas_seed", "evidence", "replication"].includes(x.type)), JSON.stringify(report));
   assert.equal(studio2.upgradeEngine(m2).changed, true);
 
   // PheWAS (reverse) study for cotinine
