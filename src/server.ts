@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { StudioConfig } from "./config.js";
 import { dataFingerprint } from "./fingerprint.js";
 import { bindings, generateMethods, MODEL_DESCRIPTIONS, renderManuscript, writeSection } from "./paper.js";
-import { chooseModel, compareMeta, filterRows, loadMeta, loadRanges, rangeView, summarizeStep, toHit } from "./results.js";
+import { chooseModel, compareMeta, filterRows, fmtNum, fmtP, loadMeta, loadRanges, rangeView, summarizeStep, toHit } from "./results.js";
 import { isRunning, logTail, startRun } from "./runner.js";
 import { Studio } from "./studio.js";
 import type { StepType, StudyManifest } from "./study.js";
@@ -70,7 +70,7 @@ export function studyStatus(studio: Studio, m: StudyManifest) {
         error: last?.status === "failed" ? last.error : undefined,
         progress: last?.status === "running" ? logTail(studio.store, m, s, 3) : undefined,
         stale: last?.status === "done" && (last.data_fingerprint.nhanes?.sha256_head_tail !== now.nhanes?.sha256_head_tail) ? true : undefined,
-        summary: sum ? { model: sum.model, n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, top: sum.top.map((h) => `${h.target} ${h.description} β=${h.estimate.toFixed(3)} p=${h.p_value.toExponential(1)}`), ...(sum.extra && typeof sum.extra.n_replicated === "number" ? { n_discovered: sum.extra.n_discovered, n_replicated: sum.extra.n_replicated } : {}) } : undefined,
+        summary: sum ? { model: sum.model, n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, top: sum.top.map((h) => `${h.target} ${h.description} β=${fmtNum(h.estimate, 3)} p=${fmtP(h.p_value)}`), ...(sum.extra && typeof sum.extra.n_replicated === "number" ? { n_discovered: sum.extra.n_discovered, n_replicated: sum.extra.n_replicated } : {}) } : undefined,
       };
     }),
     recent_journal: m.journal.slice(-5),
@@ -197,7 +197,7 @@ export function createServer(cfg: StudioConfig): McpServer {
       description: `Add one analysis step to the open study and (by default) start it. Types:
 - scan: recompute the full ExWAS/PheWAS from individual-level data (in the study population). Optional models, series (cycles A..J), targets.
 - replication: split a finished scan's cycles into discovery and replication sets (no recompute; fast).
-- stratified: repeat a scan within strata (>= 2 {label, criteria}) and test heterogeneity between strata.
+- stratified: repeat a scan within strata (>= 2 {label, criteria}) and test whether associations differ between strata. The default test is a pooled survey-weighted model with an exposure x stratum interaction (outcome and exposure standardised on the combined sample, all cycles stacked); Cochran's Q on per-stratum UWLS estimates is anti-conservative with few cycles and is only kept for comparison.
 - sensitivity: re-run with extra_covariates and/or narrower criteria, usually on targets_from an earlier step's hits.
 - dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
 - vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.

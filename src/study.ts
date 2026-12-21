@@ -358,8 +358,8 @@ quit(status = if (ok) 0 else 1)
 `;
 }
 
-export function statsFamily(type: StepType): "atlas_seed" | "scan" | "replication" | "evidence" | "ranges" {
-  return type === "atlas_seed" || type === "replication" || type === "evidence" || type === "ranges" ? type : "scan";
+export function statsFamily(type: StepType): "atlas_seed" | "scan" | "stratified" | "replication" | "evidence" | "ranges" {
+  return type === "atlas_seed" || type === "replication" || type === "evidence" || type === "ranges" || type === "stratified" ? type : "scan";
 }
 
 export function statsVersionFrom(engineSource: string, type: StepType): number {

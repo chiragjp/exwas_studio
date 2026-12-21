@@ -149,6 +149,7 @@ export class Studio {
           if (err || !s.criteria) throw new Error(`Invalid criteria for stratum ${s.label}: ${err ?? "empty"}`);
         }
         out.strata = p.strata;
+        if (p.heterogeneity_method === "cochran") out.heterogeneity_method = "cochran";
         break;
       }
       case "replication": {

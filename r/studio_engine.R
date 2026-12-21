@@ -32,8 +32,8 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
-# (scan covers stratified, sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, replication = 1L, evidence = 2L, ranges = 1L)
+# (scan covers sensitivity, dose_response and vibration.)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 2L, replication = 1L, evidence = 2L, ranges = 1L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -518,7 +518,18 @@ studio_scan <- function(params, out_dir, nhanes_db) {
     errors <- dplyr::bind_rows(purrr::map(all, "errors"))
     samples <- dplyr::bind_rows(purrr::map(all, "samples"))
     meta <- meta_analyze(per_unit, by = "stratum") |> add_multiple_testing(by = "stratum")
-    het <- studio_stratum_heterogeneity(meta)
+    method <- if (is.null(params$heterogeneity_method)) "interaction" else params$heterogeneity_method
+    if (method == "interaction") {
+      studio_log("between-stratum test: pooled survey-weighted interaction model")
+      ih <- studio_interaction(con_factory, pairs, opts, strata)
+      het <- ih$het
+      if (nrow(ih$errors)) errors <- dplyr::bind_rows(errors, ih$errors |> dplyr::mutate(stratum = "between"))
+      # keep Cochran's Q alongside for comparison
+      cq <- studio_stratum_heterogeneity(meta)
+      if (nrow(cq) && nrow(het)) het <- het |> dplyr::left_join(cq |> dplyr::select(phenotype, exposure, term, model_number, p_cochran = p_heterogeneity, min_k = min_k), by = c("phenotype", "exposure", "term", "model_number"))
+    } else {
+      het <- studio_stratum_heterogeneity(meta) |> dplyr::mutate(method = "cochran")
+    }
     write_table(annotate(con, het), out_dir, "heterogeneity")
   } else {
     r <- scan_units(con_factory, pairs, opts)
@@ -554,10 +565,125 @@ studio_stratum_heterogeneity <- function(meta) {
       estimates = paste(signif(estimate, 4), collapse = ";"),
       q_between = { w <- 1 / std_error^2; b <- sum(w * estimate) / sum(w); sum(w * (estimate - b)^2) },
       df = dplyr::n() - 1,
+      min_k = min(k),
       .groups = "drop") |>
     dplyr::mutate(p_heterogeneity = stats::pchisq(q_between, df, lower.tail = FALSE),
                   p_heterogeneity_fdr = stats::p.adjust(p_heterogeneity, "BH")) |>
     dplyr::arrange(p_heterogeneity)
+}
+
+# ---------------------------------------------------------------------------
+# Between-stratum differences: pooled survey-weighted interaction model
+# ---------------------------------------------------------------------------
+# Cochran's Q on per-stratum UWLS estimates is badly anti-conservative when an
+# association rests on few cycles (each UWLS SE then has k-1 df; with k = 2,
+# one). It also compares betas in stratum-specific SD units. The default test
+# instead stacks all cycles of a pair, standardises outcome and exposure on the
+# combined sample, and fits
+#   y ~ x * stratum + covariates + cycle
+# with svyglm (weights / k, strata nested in cycle), testing the x:stratum
+# terms with the design's residual df.
+
+interaction_unit_data <- function(con, rows, p_table, e_table, unit, opts, strata) {
+  out <- list(data = list(), errors = tibble())
+  m_table <- tryCatch(nhanespewas::get_expo_pheno_tables(con, p_table, e_table) |> nhanespewas::figure_out_weight(),
+                      error = function(e) NULL)
+  if (is.null(m_table)) { out$errors <- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "tables", message = "could not load tables"); return(out) }
+  mt <- m_table$merged_tab
+  need <- unique(c(criteria_variables(opts$criteria), unlist(lapply(strata, function(s) criteria_variables(s$criteria))), opts$extra_covariates))
+  if (length(setdiff(need, colnames(mt)))) {
+    att <- attach_variables(con, mt, unit, setdiff(need, colnames(mt)))
+    if (is.null(att$tab)) { out$errors <- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "criteria", message = att$error); return(out) }
+    mt <- att$tab
+  }
+  mt <- apply_criteria(mt, opts$criteria)
+  member <- vapply(strata, function(s) { k <- eval(parse(text = s$criteria)[[1]], envir = mt, enclos = baseenv()); k[is.na(k)] <- FALSE; k }, logical(nrow(mt)))
+  if (is.null(dim(member))) member <- matrix(member, nrow = nrow(mt))
+  one <- rowSums(member) == 1
+  if (any(rowSums(member) > 1)) studio_log(sprintf("unit %s: %d participants match more than one stratum and are dropped", unit, sum(rowSums(member) > 1)))
+  mt <- mt[one, , drop = FALSE]
+  stratum <- vapply(strata, `[[`, "", "label")[max.col(member[one, , drop = FALSE])]
+  for (ii in seq_len(nrow(rows))) {
+    rw <- rows[ii, ]
+    key <- paste(rw$pvarname, rw$evarname, sep = "|")
+    ty <- tryCatch(e_type_for_table(con, rw$evarname, e_table)$vartype, error = function(e) "continuous")
+    if (ty == "categorical") { out$errors <- dplyr::bind_rows(out$errors, tibble(unit = unit, phenotype = rw$pvarname, exposure = rw$evarname, stage = "interaction", message = "categorical exposure: between-stratum test not available")); next }
+    x <- as.numeric(mt[[rw$evarname]])
+    if (ty == "continuous") x <- log10_xform_variable(x)
+    all_adj <- nhanespewas::adjustment_scenario_for_variable(rw$evarname, rw$pvarname)
+    covs <- intersect(setdiff(unique(c(all_adj$variables, opts$extra_covariates)), NA), colnames(mt))
+    d <- tibble(y = as.numeric(mt[[rw$pvarname]]), x = x, stratum = stratum, unit = unit,
+                psu = mt$SDMVPSU, design_strata = paste(unit, mt$SDMVSTRA), wt = mt$wt)
+    for (v in covs) d[[v]] <- as.numeric(mt[[v]])
+    d <- d[stats::complete.cases(d) & d$wt > 0 & is.finite(d$x), , drop = FALSE]  # atlas sample: complete on all 9 models' covariates
+    if (nrow(d)) out$data[[key]] <- d
+  }
+  out
+}
+
+interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labels) {
+  k <- length(unique(d$unit))
+  d$w <- d$wt / k
+  d$y <- as.numeric(scale(d$y)); d$x <- as.numeric(scale(d$x))
+  d$stratum <- factor(d$stratum, levels = strata_labels)
+  d <- d[!is.na(d$stratum), , drop = FALSE]
+  if (length(unique(d$stratum)) < 2) return(tibble(error = "only one stratum has data"))
+  des <- survey::svydesign(ids = ~psu, strata = ~design_strata, weights = ~w, nest = TRUE, data = d)
+  res <- list()
+  for (sc in scenarios) {
+    vars <- intersect(setdiff(unique(c(adj_all$variables[adj_all$scenario == sc], extra_covariates)), NA), colnames(d))
+    # drop covariates that are constant overall or within every stratum (e.g. sex when stratifying by sex)
+    vars <- vars[vapply(vars, function(v) length(unique(d[[v]])) > 1 && !all(tapply(d[[v]], d$stratum, function(z) length(unique(z)) == 1)), logical(1))]
+    rhs <- c("x * stratum", vars, if (k > 1) "factor(unit)")
+    fml <- stats::as.formula(paste("y ~", paste(rhs, collapse = " + ")))
+    fit <- tryCatch(survey::svyglm(fml, design = des), error = function(e) e)
+    if (inherits(fit, "error")) { res[[sc]] <- tibble(scenario = sc, error = conditionMessage(fit)); next }
+    cf <- stats::coef(fit); V <- stats::vcov(fit)
+    iterm <- grep("^x:stratum", names(cf), value = TRUE)
+    if (!length(iterm) || any(is.na(cf[iterm]))) { res[[sc]] <- tibble(scenario = sc, error = "interaction not estimable"); next }
+    df_res <- fit$df.residual
+    if (length(iterm) == 1) {
+      est <- cf[[iterm]]; se <- sqrt(V[iterm, iterm]); stat <- est / se
+      p <- 2 * stats::pt(abs(stat), df_res, lower.tail = FALSE)
+    } else {
+      b <- cf[iterm]; W <- solve(V[iterm, iterm])
+      stat <- as.numeric(t(b) %*% W %*% b) / length(iterm)
+      p <- stats::pf(stat, length(iterm), df_res, lower.tail = FALSE); est <- NA_real_; se <- NA_real_
+    }
+    slopes <- c(cf[["x"]], cf[["x"]] + cf[iterm])
+    res[[sc]] <- tibble(scenario = sc, interaction_estimate = est, interaction_se = se, statistic = stat, df = df_res,
+                        p_heterogeneity = p, stratum_slopes = paste(signif(slopes, 4), collapse = ";"), n = nrow(d), k = k, error = NA_character_)
+  }
+  dplyr::bind_rows(res)
+}
+
+studio_interaction <- function(con_factory, pairs, opts, strata) {
+  labels <- vapply(strata, `[[`, "", "label")
+  groups <- pairs |> dplyr::group_by(p_table_name, e_table_name, series) |> dplyr::group_split()
+  worker <- function(g) { con <- con_factory(); on.exit(DBI::dbDisconnect(con)); interaction_unit_data(con, g, g$p_table_name[1], g$e_table_name[1], g$series[1], opts, strata) }
+  outs <- if (opts$cores > 1 && .Platform$OS.type == "unix") parallel::mclapply(groups, worker, mc.cores = opts$cores, mc.preschedule = FALSE) else lapply(groups, worker)
+  outs <- outs[!vapply(outs, inherits, logical(1), "try-error")]
+  errors <- dplyr::bind_rows(lapply(outs, `[[`, "errors"))
+  by_pair <- list()
+  for (o in outs) for (key in names(o$data)) by_pair[[key]] <- dplyr::bind_rows(by_pair[[key]], o$data[[key]])
+  # a pair's cycles must share covariate columns
+  fit_one <- function(key) {
+    parts <- strsplit(key, "|", fixed = TRUE)[[1]]
+    d <- by_pair[[key]]
+    d <- d[, colSums(is.na(d)) == 0, drop = FALSE]
+    adj_all <- nhanespewas::adjustment_scenario_for_variable(parts[2], parts[1])
+    r <- tryCatch(interaction_fit(d, opts$scenarios, adj_all, opts$extra_covariates, labels), error = function(e) tibble(error = conditionMessage(e)))
+    r$phenotype <- parts[1]; r$exposure <- parts[2]
+    r
+  }
+  het <- dplyr::bind_rows(if (opts$cores > 1 && .Platform$OS.type == "unix") parallel::mclapply(names(by_pair), fit_one, mc.cores = opts$cores) else lapply(names(by_pair), fit_one))
+  if (!nrow(het)) return(list(het = tibble(), errors = errors))
+  if (!"scenario" %in% colnames(het)) het$scenario <- NA_character_
+  het <- het |> dplyr::mutate(model_number = match(scenario, ATLAS_SCENARIOS), term = "expo", strata = paste(labels, collapse = ";"), method = "interaction") |>
+    dplyr::group_by(model_number) |>
+    dplyr::mutate(p_heterogeneity_fdr = ifelse(is.na(p_heterogeneity), NA_real_, stats::p.adjust(p_heterogeneity, "BH"))) |>
+    dplyr::ungroup() |> dplyr::arrange(p_heterogeneity)
+  list(het = het, errors = errors)
 }
 
 # replication: split an earlier step's per-unit estimates into discovery and

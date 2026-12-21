@@ -204,8 +204,12 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
         const sr = rows.filter((r) => r.stratum === s && r.model_number === base.model);
         return { stratum: s, n_tests: sr.length, n_fdr05: sr.filter((r) => (r.p_fdr ?? 1) < 0.05).length };
       }),
+      heterogeneity_method: het[0]?.method ?? "cochran",
       n_heterogeneous_fdr05: het.filter((r) => Number(r.p_heterogeneity_fdr) < 0.05).length,
-      most_heterogeneous: het.slice(0, topN),
+      most_heterogeneous: het.filter((r) => r.p_heterogeneity !== null && r.p_heterogeneity !== undefined).slice(0, topN),
+      ...(het[0]?.method === "cochran" && het.some((r) => Number(r.min_k) < 4)
+        ? { warning: "Cochran's Q on UWLS estimates is anti-conservative when an association rests on few cycles (k < 4); use the default interaction test." }
+        : {}),
     };
   }
   if (step.type === "evidence") {

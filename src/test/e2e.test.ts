@@ -61,6 +61,9 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   // stratified by sex (sex is dropped as an adjuster within strata)
   const strat = await run("stratified", "By sex", { models: [6], strata: [{ label: "men", criteria: "RIAGENDR == 1" }, { label: "women", criteria: "RIAGENDR == 2" }], min_n_after: 30 });
   assert.deepEqual((summarizeStep(studio.store, m, strat)!.extra!.strata as string[]).sort(), ["men", "women"]);
+  const het = studio.store.readOutput<any[]>(m, studio.store.getStep(m, strat.id), "heterogeneity")!;
+  const hetCd = het.find((r) => r.exposure === "LBXBCD" && Number(r.model_number) === 6);
+  assert.ok(hetCd && hetCd.method === "interaction" && hetCd.p_heterogeneity > 0 && hetCd.p_heterogeneity <= 1 && hetCd.df > 0, JSON.stringify(het.slice(0, 3)));
 
   // sensitivity on the scan's hits, dose-response and vibration
   const sens = await run("sensitivity", "Adjust for cotinine", { targets_from: { step_id: scan.id, filter: "fdr" }, extra_covariates: ["LBXCOT"], models: [6], min_n_after: 80 });
