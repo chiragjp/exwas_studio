@@ -33,7 +33,7 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
 # (scan covers sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 2L, replication = 1L, evidence = 2L, ranges = 1L)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 2L, ranges = 1L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -441,7 +441,8 @@ default_opts <- function(p) {
     min_n = if (is.null(p$min_n)) 500 else p$min_n,
     min_n_after = if (is.null(p$min_n_after)) 200 else p$min_n_after,
     sample_definition = if (is.null(p$sample_definition)) "atlas" else p$sample_definition,
-    cores = if (is.null(p$cores)) max(1, min(4, parallel::detectCores() - 1)) else p$cores
+    cores = if (is.null(p$cores)) max(1, min(4, parallel::detectCores() - 1)) else p$cores,
+    min_variation = if (is.null(p$min_variation)) 10L else as.integer(p$min_variation)
   )
 }
 
@@ -635,13 +636,20 @@ interaction_unit_data <- function(con, rows, p_table, e_table, unit, opts, strat
   out
 }
 
-interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labels) {
+interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labels, min_variation = 10) {
   k <- length(unique(d$unit))
   d$w <- d$wt / k
   d$y <- as.numeric(scale(d$y)); d$x <- as.numeric(scale(d$x))
   d$stratum <- factor(d$stratum, levels = strata_labels)
   d <- d[!is.na(d$stratum), , drop = FALSE]
   if (length(unique(d$stratum)) < 2) return(tibble(error = "only one stratum has data"))
+  # Sparse-variation screen: an interaction rests on the few people whose exposure
+  # differs from the modal value (often non-detects); with a handful in a stratum the
+  # test is wildly anti-conservative (e.g. 5 detectable values, p = 1e-12 under the null).
+  ux <- unique(d$x); modal <- ux[which.max(tabulate(match(d$x, ux)))]
+  nonmodal <- tapply(d$x != modal, d$stratum, sum)
+  if (any(nonmodal < min_variation)) return(tibble(error = sprintf("not tested: sparse variation (%s people per stratum with a non-modal exposure value; need %d)",
+                                                                   paste(sprintf("%s %d", names(nonmodal), nonmodal), collapse = ", "), min_variation), sparse = TRUE))
   des <- survey::svydesign(ids = ~psu, strata = ~design_strata, weights = ~w, nest = TRUE, data = d)
   res <- list()
   for (sc in scenarios) {
@@ -665,8 +673,12 @@ interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labe
       p <- stats::pf(stat, length(iterm), df_res, lower.tail = FALSE); est <- NA_real_; se <- NA_real_
     }
     slopes <- c(cf[["x"]], cf[["x"]] + cf[iterm])
+    slope_se <- c(sqrt(V["x", "x"]), vapply(iterm, function(t) sqrt(V["x", "x"] + V[t, t] + 2 * V["x", t]), numeric(1)))
     res[[sc]] <- tibble(scenario = sc, interaction_estimate = est, interaction_se = se, statistic = stat, df = df_res,
-                        p_heterogeneity = p, stratum_slopes = paste(signif(slopes, 4), collapse = ";"), n = nrow(d), k = k, error = NA_character_)
+                        p_heterogeneity = p, stratum_slopes = paste(signif(slopes, 4), collapse = ";"),
+                        stratum_slope_ses = paste(signif(slope_se, 4), collapse = ";"),
+                        stratum_n = paste(as.integer(table(d$stratum)), collapse = ";"),
+                        min_nonmodal = as.integer(min(nonmodal)), n = nrow(d), k = k, error = NA_character_)
   }
   dplyr::bind_rows(res)
 }
@@ -686,13 +698,14 @@ studio_interaction <- function(con_factory, pairs, opts, strata) {
     d <- by_pair[[key]]
     d <- d[, colSums(is.na(d)) == 0, drop = FALSE]
     adj_all <- nhanespewas::adjustment_scenario_for_variable(parts[2], parts[1])
-    r <- tryCatch(interaction_fit(d, opts$scenarios, adj_all, opts$extra_covariates, labels), error = function(e) tibble(error = conditionMessage(e)))
+    r <- tryCatch(interaction_fit(d, opts$scenarios, adj_all, opts$extra_covariates, labels, opts$min_variation), error = function(e) tibble(error = conditionMessage(e)))
     r$phenotype <- parts[1]; r$exposure <- parts[2]
     r
   }
   het <- dplyr::bind_rows(if (opts$cores > 1 && .Platform$OS.type == "unix") parallel::mclapply(names(by_pair), fit_one, mc.cores = opts$cores) else lapply(names(by_pair), fit_one))
   if (!nrow(het)) return(list(het = tibble(), errors = errors, by_pair = by_pair))
-  if (!"scenario" %in% colnames(het)) het$scenario <- NA_character_
+  for (col in c("scenario", "error")) if (!col %in% colnames(het)) het[[col]] <- NA_character_
+  if (!"p_heterogeneity" %in% colnames(het)) het$p_heterogeneity <- NA_real_
   het <- het |> dplyr::mutate(model_number = match(scenario, ATLAS_SCENARIOS), term = "expo", strata = paste(labels, collapse = ";"), method = "interaction") |>
     dplyr::group_by(model_number) |>
     dplyr::mutate(p_heterogeneity_fdr = ifelse(is.na(p_heterogeneity), NA_real_, stats::p.adjust(p_heterogeneity, "BH"))) |>
@@ -713,7 +726,7 @@ interaction_null <- function(by_pair, opts, labels, n_splits, scenario, seed = 1
       d$stratum <- stats::ave(d$stratum, d$unit, FUN = function(z) z[sample.int(length(z))])
       parts <- strsplit(key, "|", fixed = TRUE)[[1]]
       adj_all <- nhanespewas::adjustment_scenario_for_variable(parts[2], parts[1])
-      r <- tryCatch(interaction_fit(d, scenario, adj_all, opts$extra_covariates, labels), error = function(e) tibble(p_heterogeneity = NA_real_))
+      r <- tryCatch(interaction_fit(d, scenario, adj_all, opts$extra_covariates, labels, opts$min_variation), error = function(e) tibble(p_heterogeneity = NA_real_))
       if ("p_heterogeneity" %in% colnames(r)) r$p_heterogeneity[1] else NA_real_
     }, numeric(1))
     ok <- !is.na(ps)

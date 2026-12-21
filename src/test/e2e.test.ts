@@ -65,6 +65,7 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   const hetCd = het.find((r) => r.exposure === "LBXBCD" && Number(r.model_number) === 6);
   const nul = summarizeStep(studio.store, m, studio.store.getStep(m, strat.id))!.extra!.null_calibration as any;
   assert.ok(nul && nul.n_splits === 5 && nul.null_share_p05 >= 0 && nul.null_share_p05 <= 1 && nul.empirical_p > 0, JSON.stringify(nul));
+  assert.ok(String(hetCd?.stratum_slope_ses ?? "").split(";").length === 2, JSON.stringify(hetCd));
   assert.ok(hetCd && hetCd.method === "interaction" && hetCd.p_heterogeneity > 0 && hetCd.p_heterogeneity <= 1 && hetCd.df > 0, JSON.stringify(het.slice(0, 3)));
 
   // sensitivity on the scan's hits, dose-response and vibration

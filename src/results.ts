@@ -205,6 +205,7 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
         return { stratum: s, n_tests: sr.length, n_fdr05: sr.filter((r) => (r.p_fdr ?? 1) < 0.05).length };
       }),
       heterogeneity_method: het[0]?.method ?? "cochran",
+      n_not_tested_sparse: (store.readOutput<Record<string, unknown>[]>(m, step, "heterogeneity") ?? []).filter((r) => String(r.error ?? "").startsWith("not tested: sparse")).length,
       ...(() => {
         const nul = store.readOutput<Record<string, unknown>>(m, step, "null_summary");
         return nul ? { null_calibration: nul } : {};
