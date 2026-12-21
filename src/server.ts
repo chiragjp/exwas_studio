@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { StudioConfig } from "./config.js";
 import { dataFingerprint } from "./fingerprint.js";
 import { bindings, generateMethods, MODEL_DESCRIPTIONS, renderManuscript, writeSection } from "./paper.js";
-import { chooseModel, compareMeta, filterRows, loadMeta, summarizeStep, toHit } from "./results.js";
+import { chooseModel, compareMeta, filterRows, loadMeta, loadRanges, rangeView, summarizeStep, toHit } from "./results.js";
 import { isRunning, logTail, startRun } from "./runner.js";
 import { Studio } from "./studio.js";
 import type { StepType, StudyManifest } from "./study.js";
@@ -20,6 +20,7 @@ export const INSTRUCTIONS = `exwas-studio helps one researcher take one question
 How to work:
 - One study at a time. A study is anchored on ONE phenotype (ExWAS: all exposures vs that phenotype) or ONE exposure (PheWAS: that exposure vs all phenotypes), optionally in a restricted population (inclusion criteria such as "RIDEXPRG == 1" for pregnant participants or "DIQ010 == 1" for people with diabetes).
 - Start with find_variable, then study_new. The atlas results seed the study as step s01.
+- Third entry point, "people like me": profile_ranges takes a demographic profile (age, sex, optionally ethnicity and income-to-poverty ratio, plus inclusion criteria such as pregnancy) and returns survey-weighted exposure percentiles for people with that profile. Present these as population ranges, never as a person's own levels or risk; mention the cycles used, flag ranges with few similar participants or most values at the detection limit, and point to an ExWAS/PheWAS study for associations.
 - Plan analyses as steps with add_analysis. Each step has a rationale and is labelled pre-specified or exploratory: say which honestly. Prefer a few well-motivated steps (recompute in the study population, discovery/replication by cycle, stratification, sensitivity adjustment, dose-response, vibration of effects) over many ad hoc ones.
 - Recomputed scans run in the background (minutes to an hour). Check study_status; do not re-add a step to "retry" it, use run_step.
 - Report only numbers returned by get_results/compare_steps/study_status. Cite the step id (e.g. "s03") next to each number. NHANES is cross-sectional: write "associated with", never causal language, and mention multiple testing (FDR) and heterogeneity (I²).
@@ -136,6 +137,42 @@ export function createServer(cfg: StudioConfig): McpServer {
   );
 
   server.registerTool(
+    "profile_ranges",
+    {
+      title: "Exposure ranges for people like me",
+      description: "Third entry point: describe a person (age and sex, optionally ethnicity and income-to-poverty ratio, and inclusion criteria such as pregnancy) and get, for every exposure or one category, the survey-weighted 5th-95th percentiles for people with that profile, how their median compares with everyone's, and which phenotypes each exposure is associated with in the atlas. Creates a re-runnable profile study. All exposures take a few minutes and run in the background; a category or a list of exposures returns at once.",
+      inputSchema: {
+        age: z.number().min(1).max(85).describe("Age in years"),
+        sex: z.enum(["male", "female"]),
+        ethnicity: z.enum(["mexican_american", "other_hispanic", "non_hispanic_white", "non_hispanic_black", "other"]).optional().describe("NHANES RIDRETH1 groups. Leave out to average over ethnicity"),
+        income_to_poverty_ratio: z.number().min(0).max(5).optional().describe("Family income-to-poverty ratio (NHANES INDFMPIR, 0-5). Leave out to average over income"),
+        criteria: z.string().optional().describe("Who the reference population is, e.g. 'RIDEXPRG == 1' (pregnant) or 'DIQ010 == 1' (diagnosed diabetes)"),
+        population_label: z.string().optional().describe("Plain-language name for the reference population, e.g. 'pregnant women'"),
+        exposures: z.array(z.string()).optional().describe("Only these exposures, e.g. ['LBXBPB','LBXBCD']"),
+        category: z.string().optional().describe("Only one atlas category or subcategory, e.g. 'metals', 'pfas', 'phthalates'"),
+        recent_cycles: z.number().int().min(1).max(5).optional().describe("Use the most recent N cycles that measured each exposure (default 2)"),
+        label: z.string().optional().describe("Name for the profile, e.g. 'me' or 'pregnant woman, 30'"),
+      },
+    },
+    safe(async (a) => {
+      const profile = { age: a.age, sex: a.sex, ethnicity: a.ethnicity, pir: a.income_to_poverty_ratio, label: a.label };
+      Object.keys(profile).forEach((k) => (profile as any)[k] === undefined && delete (profile as any)[k]);
+      const { m, step } = await studio.newProfileStudy({ profile, criteria: a.criteria, populationLabel: a.population_label, targets: a.exposures, category: a.category, recentCycles: a.recent_cycles });
+      const s = studio.store.getStep(m, step.id);
+      const last = studio.store.lastRun(s);
+      return {
+        study: m.id,
+        title: m.title,
+        population: m.population,
+        status: last?.status,
+        result: last?.status === "done" ? summarizeStep(studio.store, m, s, undefined, 10) : undefined,
+        error: last?.status === "failed" ? last.error : undefined,
+        note: last?.status === "running" ? "Running in the background over all exposures; check study_status, then get_results." : "Use get_results with targets for more exposures, or add_analysis(type='ranges') with another profile to compare.",
+      };
+    }),
+  );
+
+  server.registerTool(
     "study_list",
     { title: "List studies", description: "List all studies with their anchor, population and number of steps.", inputSchema: {} },
     safe(() => ({ current: studio.current, studies: studio.store.list().map((m) => ({ id: m.id, title: m.title, anchor: m.anchor.variable, population: m.population.label, steps: m.steps.length, created_at: m.created_at })) })),
@@ -164,9 +201,10 @@ export function createServer(cfg: StudioConfig): McpServer {
 - sensitivity: re-run with extra_covariates and/or narrower criteria, usually on targets_from an earlier step's hits.
 - dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
 - vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.
+- ranges: exposure percentiles for a demographic profile (profile {age, sex, ethnicity?, pir?}; targets or category), e.g. for the exposures that came up in a scan.
 - evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support).`,
       inputSchema: {
-        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence"]),
+        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence", "ranges"]),
         title: z.string().describe("Short name, e.g. 'Full ExWAS in pregnant women'"),
         rationale: z.string().describe("Why this analysis: what question it answers or what bias it addresses"),
         prespecified: z.boolean().describe("true if planned before seeing results of this study; false if exploratory/data-driven"),
@@ -183,6 +221,15 @@ export function createServer(cfg: StudioConfig): McpServer {
         source_model: z.number().int().min(1).max(9).optional().describe("For evidence: model of the source step (default primary)"),
         max_targets: z.number().int().optional().describe("For evidence: at most this many hits (default 100)"),
         related_outcomes: z.boolean().optional().describe("For evidence: also report literature on related outcomes from the entity map (labelled related, never counted as support). Default true"),
+        profile: z.object({
+          age: z.number().min(1).max(85),
+          sex: z.enum(["male", "female"]),
+          ethnicity: z.enum(["mexican_american", "other_hispanic", "non_hispanic_white", "non_hispanic_black", "other"]).optional(),
+          pir: z.number().min(0).max(5).optional(),
+          label: z.string().optional(),
+        }).optional().describe("For ranges: the person to describe (defaults to the study's profile)"),
+        category: z.string().optional().describe("For ranges: only exposures of this atlas category, e.g. 'metals'"),
+        recent_cycles: z.number().int().min(1).max(5).optional().describe("For ranges: most recent N cycles per exposure (default 2)"),
         discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
         replication: z.array(z.string()).optional().describe("For replication: replication cycles"),
         quantile_breaks: z.array(z.number()).optional(),
@@ -238,6 +285,12 @@ export function createServer(cfg: StudioConfig): McpServer {
       const m = studio.study();
       const s = studio.store.getStep(m, step_id);
       if (isRunning(s)) return { step: s.id, status: "running", progress: logTail(studio.store, m, s, 5) };
+      if (s.type === "ranges") {
+        const rr = loadRanges(studio.store, m, s);
+        const want = variables?.map((v) => v.toUpperCase());
+        const sel = (want ? rr.filter((r) => want.includes(r.exposure.toUpperCase())) : rr.filter((r) => !r.error)).slice(0, top_n ?? 25);
+        return { step: s.id, title: s.title, profile: s.params.profile, results: sel.map((r) => (r.error ? { exposure: r.exposure, not_estimated: r.error } : rangeView(r))), files: { ranges: path.join(studio.store.outputDir(m, s), "ranges.csv") } };
+      }
       const rows = loadMeta(studio.store, m, s);
       const mod = chooseModel(m, rows, model);
       const sel = filterRows(m, rows, { model: mod, filter: filter ?? "all", variables, stratum }).slice(0, top_n ?? 25);

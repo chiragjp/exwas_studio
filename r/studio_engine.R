@@ -33,7 +33,7 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
 # (scan covers stratified, sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, replication = 1L, evidence = 2L)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, replication = 1L, evidence = 2L, ranges = 1L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -760,6 +760,176 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
   invisible(out)
 }
 
+# ---------------------------------------------------------------------------
+# Exposure ranges for a demographic profile ("people like me")
+# ---------------------------------------------------------------------------
+# For each continuous exposure, survey-weighted quantile regression of the
+# log10 exposure on the profile's characteristics, fitted in the most recent
+# cycles that measured it, predicted at the profile. Characteristics the
+# profile leaves out are not conditioned on (the range is averaged over them).
+
+RIDRETH1_CODES <- c(mexican_american = 1, other_hispanic = 2, non_hispanic_white = 3, non_hispanic_black = 4, other = 5)
+RANGE_TAUS <- c(0.05, 0.25, 0.5, 0.75, 0.95)
+
+profile_spec <- function(pr) {
+  if (is.null(pr$age) || is.null(pr$sex)) stop("a profile needs at least age and sex")
+  sex <- if (is.numeric(pr$sex)) as.integer(pr$sex) else c(male = 1L, female = 2L)[[tolower(pr$sex)]]
+  eth <- if (is.null(pr$ethnicity) || identical(pr$ethnicity, "")) NA_integer_ else {
+    if (is.numeric(pr$ethnicity)) as.integer(pr$ethnicity) else unname(RIDRETH1_CODES[tolower(pr$ethnicity)])
+  }
+  if (!is.null(pr$ethnicity) && is.na(eth) && !identical(pr$ethnicity, "")) stop("unknown ethnicity: ", pr$ethnicity, " (use one of ", paste(names(RIDRETH1_CODES), collapse = ", "), ")")
+  list(age = as.numeric(pr$age), sex = sex, ethnicity = eth, pir = if (is.null(pr$pir)) NA_real_ else as.numeric(pr$pir))
+}
+
+# RIDRETH1 codes, from RIDRETH1 itself or from the atlas's ethnicity indicators.
+range_ethnicity <- function(mt) {
+  if ("RIDRETH1" %in% colnames(mt)) return(as.numeric(mt$RIDRETH1))
+  ind <- c(ETHNICITY_MEXICAN = 1, ETHNICITY_OTHERHISPANIC = 2, ETHNICITY_NONHISPANICWHITE = 3, ETHNICITY_NONHISPANICBLACK = 4, ETHNICITY_OTHER = 5)
+  have <- intersect(names(ind), colnames(mt))
+  if (!length(have)) return(rep(NA_real_, nrow(mt)))
+  out <- rep(NA_real_, nrow(mt))
+  for (k in have) out[which(mt[[k]] == 1)] <- ind[[k]]
+  out
+}
+
+range_tables <- function(con, targets = NULL, recent = 2, min_n = 500, series = NULL) {
+  ss <- utils::read.csv(sample_size_file(), stringsAsFactors = FALSE)
+  e <- ss |> dplyr::group_by(evarname, e_table_name) |> dplyr::summarise(n = max(n), .groups = "drop")
+  if (length(targets)) e <- e |> dplyr::filter(evarname %in% targets)
+  e <- e |> dplyr::filter(n >= min_n, !grepl("^P_", e_table_name)) |>
+    dplyr::left_join(table_series(con), by = c("e_table_name" = "Data.File.Name")) |> dplyr::filter(!is.na(series))
+  if (length(series)) e <- e[e$series %in% series, , drop = FALSE]
+  e |> dplyr::group_by(evarname, series) |> dplyr::slice_max(n, n = 1, with_ties = FALSE) |> dplyr::ungroup() |>
+    dplyr::group_by(evarname) |> dplyr::filter(series %in% utils::tail(sort(unique(series)), recent)) |> dplyr::ungroup()
+}
+
+range_load_table <- function(con, e_table, unit, evars, criteria) {
+  tab <- tryCatch(nhanespewas::get_expo_pheno_tables(con, e_table, e_table) |> nhanespewas::figure_out_weight(), error = function(e) NULL)
+  if (is.null(tab)) return(list(data = list(), errors = tibble(exposure = evars, unit = unit, message = "could not load table")))
+  mt <- tab$merged_tab
+  need <- criteria_variables(criteria)
+  if (length(setdiff(need, colnames(mt)))) {
+    att <- attach_variables(con, mt, unit, setdiff(need, colnames(mt)))
+    if (is.null(att$tab)) return(list(data = list(), errors = tibble(exposure = evars, unit = unit, message = att$error)))
+    mt <- att$tab
+  }
+  mt <- apply_criteria(mt, criteria)
+  eth <- range_ethnicity(mt)
+  out <- list(); errs <- tibble()
+  for (v in evars) {
+    if (!v %in% colnames(mt)) { errs <- dplyr::bind_rows(errs, tibble(exposure = v, unit = unit, message = "not in table")); next }
+    ty <- tryCatch(e_type_for_table(con, v, e_table)$vartype, error = function(e) "continuous")
+    if (!ty %in% c("continuous")) { errs <- dplyr::bind_rows(errs, tibble(exposure = v, unit = unit, message = paste("not continuous:", ty))); next }
+    d <- tibble(x = as.numeric(mt[[v]]), age = mt$RIDAGEYR, sex = mt$RIAGENDR,
+                eth = eth,
+                pir = if ("INDFMPIR" %in% colnames(mt)) mt$INDFMPIR else NA_real_, wt = mt$wt, unit = unit)
+    d <- d[!is.na(d$x) & !is.na(d$wt) & d$wt > 0 & d$x >= 0, , drop = FALSE]
+    if (nrow(d) == 0) next
+    d$pct_min <- mean(d$x == min(d$x))
+    d$lx <- log10_xform_variable(d$x)   # zeros -> sqrt(min positive), as in the scans
+    out[[v]] <- d
+  }
+  list(data = out, errors = errs)
+}
+
+range_fit <- function(d, prof, taus = RANGE_TAUS, min_fit_n = 100) {
+  adult <- prof$age >= 18
+  d <- d[if (adult) d$age >= 18 else d$age < 18, , drop = FALSE]
+  terms <- c("age", "I(age^2)", "factor(sex)")
+  if (!is.na(prof$ethnicity)) terms <- c(terms, "factor(eth)")
+  if (!is.na(prof$pir)) terms <- c(terms, "pir")
+  vars <- c("lx", "age", "sex", "wt", if (!is.na(prof$ethnicity)) "eth", if (!is.na(prof$pir)) "pir")
+  d <- d[stats::complete.cases(d[, vars]), , drop = FALSE]
+  n_cycles <- length(unique(d$unit))
+  d$w <- d$wt / n_cycles
+  similar <- abs(d$age - prof$age) <= 5 & d$sex == prof$sex & (is.na(prof$ethnicity) | d$eth == prof$ethnicity)
+  base <- list(n = nrow(d), n_similar = sum(similar), cycles = paste(sort(unique(d$unit)), collapse = ""), pct_at_min = round(mean(d$lx == min(d$lx)), 3))
+  if (nrow(d) < min_fit_n || base$n_similar < 10) return(c(base, list(error = sprintf("too few participants (n = %d, %d like the profile)", nrow(d), base$n_similar))))
+  if (!is.na(prof$ethnicity) && !prof$ethnicity %in% d$eth) return(c(base, list(error = "no participants of this ethnicity")))
+  if (!prof$sex %in% d$sex) return(c(base, list(error = "no participants of this sex in the reference population")))
+  # A characteristic with one level in the reference population (e.g. sex among pregnant women) is not modelled.
+  if (length(unique(d$sex)) < 2) terms <- setdiff(terms, "factor(sex)")
+  if (!is.na(prof$ethnicity) && length(unique(d$eth)) < 2) terms <- setdiff(terms, "factor(eth)")
+  fml <- stats::as.formula(paste("lx ~", paste(terms, collapse = " + ")))
+  fit <- tryCatch(suppressWarnings(quantreg::rq(fml, tau = taus, data = d, weights = d$w, method = "br")), error = function(e) e)
+  if (inherits(fit, "error")) return(c(base, list(error = conditionMessage(fit))))
+  nd <- data.frame(age = prof$age, sex = prof$sex, eth = if (is.na(prof$ethnicity)) 0 else prof$ethnicity, pir = prof$pir)
+  pred <- sort(as.numeric(stats::predict(fit, newdata = nd)))  # sorted: no quantile crossing
+  wq <- function(x, w, p) { o <- order(x); cw <- cumsum(w[o]) / sum(w); x[o][which(cw >= p)[1]] }
+  pop50 <- wq(d$lx, d$w, 0.5)
+  sim50 <- if (base$n_similar >= 30) wq(d$lx[similar], d$w[similar], 0.5) else NA_real_
+  c(base, stats::setNames(as.list(10^pred), sprintf("p%02d", round(taus * 100))),
+    list(population_p50 = 10^pop50, similar_p50 = if (is.na(sim50)) NA_real_ else 10^sim50,
+         log2_ratio = (pred[which.min(abs(taus - 0.5))] - pop50) * log2(10), error = NA_character_))
+}
+
+range_atlas_links <- function(atlas_db, nhanes_db, exposures, model = 6, top = 3) {
+  if (!nzchar(atlas_db) || !file.exists(atlas_db) || !length(exposures)) return(tibble(exposure = character()))
+  acon <- DBI::dbConnect(RSQLite::SQLite(), atlas_db, flags = RSQLite::SQLITE_RO); on.exit(DBI::dbDisconnect(acon), add = TRUE)
+  q <- sprintf("SELECT * FROM adjusted_meta_uwls WHERE model_number = %d AND evarname IN (%s)",
+               as.integer(model), paste(sprintf("'%s'", gsub("'", "", exposures)), collapse = ","))
+  a <- tryCatch(tibble::as_tibble(DBI::dbGetQuery(acon, q)), error = function(e) tibble())
+  if (nrow(a)) {
+    term_col <- intersect(c("term", "expo_name"), colnames(a))[1]
+    a <- a |> dplyr::filter(grepl("^expo", .data[[term_col]])) |>
+      dplyr::transmute(evarname, pvarname, estimate_uwls = estimate.uwls, p_value = p.value.uwls)
+  }
+  if (!nrow(a)) return(tibble(exposure = character()))
+  ncon <- DBI::dbConnect(RSQLite::SQLite(), nhanes_db, flags = RSQLite::SQLITE_RO); on.exit(DBI::dbDisconnect(ncon), add = TRUE)
+  desc <- describe_variables(ncon, unique(a$pvarname))
+  a |> dplyr::group_by(evarname) |> dplyr::mutate(q = stats::p.adjust(p_value, "BH")) |>
+    dplyr::filter(q < 0.05) |> dplyr::arrange(p_value, .by_group = TRUE) |>
+    dplyr::summarise(atlas_n_phenotypes_fdr = dplyr::n(),
+                     atlas_top_phenotypes = paste(utils::head(sprintf("%s (%s)", pvarname, ifelse(estimate_uwls > 0, "+", "-")), top), collapse = "; "),
+                     .groups = "drop") |>
+    dplyr::rename(exposure = evarname) |>
+    dplyr::mutate(atlas_top_descriptions = vapply(strsplit(atlas_top_phenotypes, "; "), function(x) {
+      codes <- sub(" .*", "", x); paste(dplyr::coalesce(desc$description[match(codes, desc$variable)], codes), collapse = "; ")
+    }, ""))
+}
+
+studio_ranges <- function(params, out_dir, nhanes_db, atlas_db) {
+  load_nhanespewas()
+  if (!requireNamespace("quantreg", quietly = TRUE)) stop("the ranges step needs the R package quantreg (install.packages('quantreg'))")
+  prof <- profile_spec(params$profile)
+  opts <- default_opts(params)
+  recent <- if (is.null(params$recent_cycles)) 2 else as.integer(params$recent_cycles)
+  targets <- if (length(params$targets)) unlist(params$targets) else NULL
+  series <- if (length(params$series)) unlist(params$series) else NULL
+  con_factory <- function() DBI::dbConnect(RSQLite::SQLite(), nhanes_db, flags = RSQLite::SQLITE_RO)
+  con <- con_factory(); on.exit(DBI::dbDisconnect(con), add = TRUE)
+  tabs <- range_tables(con, targets, recent, opts$min_n, series)
+  if (nrow(tabs) == 0) stop("no exposures with at least ", opts$min_n, " participants in the requested cycles")
+  groups <- split(tabs, tabs$e_table_name)
+  studio_log(sprintf("ranges: %d exposures in %d tables", length(unique(tabs$evarname)), length(groups)))
+  loaded <- parallel::mclapply(groups, function(g) {
+    c2 <- con_factory(); on.exit(DBI::dbDisconnect(c2))
+    range_load_table(c2, g$e_table_name[1], g$series[1], unique(g$evarname), opts$criteria)
+  }, mc.cores = opts$cores)
+  data <- list(); errors <- tibble()
+  for (l in loaded) {
+    if (inherits(l, "try-error")) next
+    errors <- dplyr::bind_rows(errors, l$errors)
+    for (v in names(l$data)) data[[v]] <- dplyr::bind_rows(data[[v]], l$data[[v]])
+  }
+  min_fit_n <- if (is.null(params$min_fit_n)) 100 else as.integer(params$min_fit_n)
+  fits <- parallel::mclapply(names(data), function(v) c(list(exposure = v), range_fit(data[[v]], prof, min_fit_n = min_fit_n)), mc.cores = opts$cores)
+  ranges <- dplyr::bind_rows(lapply(fits, function(f) tibble::as_tibble(f[!vapply(f, is.null, TRUE)])))
+  for (col in c("error", "log2_ratio", "p50")) if (!col %in% colnames(ranges)) ranges[[col]] <- if (col == "error") NA_character_ else NA_real_
+  ranges <- ranges |> dplyr::left_join(describe_variables(con, ranges$exposure), by = c("exposure" = "variable"))
+  links <- range_atlas_links(atlas_db, nhanes_db, ranges$exposure[is.na(ranges$error)], model = if (is.null(params$atlas_model)) 6 else params$atlas_model)
+  if (nrow(links)) ranges <- ranges |> dplyr::left_join(links, by = "exposure")
+  ranges <- ranges |> dplyr::arrange(!is.na(error), dplyr::desc(abs(log2_ratio)))
+  if (!any(is.na(ranges$error))) stop("no exposure could be fitted: ", paste(utils::head(unique(ranges$error), 3), collapse = "; "),
+                                      if (nzchar(opts$criteria)) ". With inclusion criteria, try more cycles (recent_cycles) or a lower min_fit_n." else "")
+  write_table(ranges, out_dir, "ranges")
+  write_table(errors, out_dir, "errors")
+  write_run_info(out_dir, params, list(profile = prof, n_exposures = sum(is.na(ranges$error)), n_failed = sum(!is.na(ranges$error)),
+                                       taus = RANGE_TAUS, nhanes_db = basename(nhanes_db),
+                                       method = "quantreg::rq on log10 exposure, survey weights / number of cycles"))
+  invisible(ranges)
+}
+
 # Entry point used by every analysis.R
 studio_run_step <- function(step_dir) {
   params <- jsonlite::read_json(file.path(step_dir, "params.json"), simplifyVector = FALSE)
@@ -776,6 +946,8 @@ studio_run_step <- function(step_dir) {
     studio_scan(params, out_dir, nhanes_db)
   } else if (type == "evidence") {
     studio_evidence(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
+  } else if (type == "ranges") {
+    studio_ranges(params, out_dir, nhanes_db, atlas_db)
   } else if (type == "replication") {
     studio_replication(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
   } else {

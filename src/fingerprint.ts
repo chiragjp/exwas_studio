@@ -75,6 +75,7 @@ export function inputsFor(stepType: string): Array<keyof DataFingerprint> {
   if (stepType === "atlas_seed") return ["atlas", "nhanes"];
   if (stepType === "replication") return []; // depends on its source step's run
   if (stepType === "evidence") return ["evidence"]; // plus its source step's run
+  if (stepType === "ranges") return ["nhanes", "sample_size", "atlas"];
   return ["nhanes", "sample_size"];
 }
 

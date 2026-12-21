@@ -22,7 +22,22 @@ import path from "path";
 import type { StudioConfig } from "./config.js";
 import type { DataFingerprint } from "./fingerprint.js";
 
-export type AnchorType = "phenotype" | "exposure";
+export type AnchorType = "phenotype" | "exposure" | "profile";
+
+/** A demographic profile ("people like me"): age and sex required. */
+export interface Profile {
+  age: number;
+  sex: "male" | "female";
+  ethnicity?: "mexican_american" | "other_hispanic" | "non_hispanic_white" | "non_hispanic_black" | "other";
+  pir?: number;
+  label?: string;
+}
+
+export function profileLabel(p: Profile): string {
+  if (p.label) return p.label;
+  const eth = p.ethnicity ? `${p.ethnicity.replace(/_/g, " ").replace("non hispanic", "non-Hispanic")} ` : "";
+  return `${p.age}-year-old ${eth}${p.sex}${p.pir !== undefined ? `, income-to-poverty ratio ${p.pir}` : ""}`;
+}
 
 export type StepType =
   | "atlas_seed"
@@ -32,7 +47,8 @@ export type StepType =
   | "sensitivity"
   | "dose_response"
   | "vibration"
-  | "evidence";
+  | "evidence"
+  | "ranges";
 
 export interface RunRecord {
   run_id: string;
@@ -74,7 +90,7 @@ export interface StudyManifest {
   question: string;
   created_at: string;
   source: "nhanes";
-  anchor: { type: AnchorType; variable: string; description?: string };
+  anchor: { type: AnchorType; variable: string; description?: string; profile?: Profile };
   population: { label: string; criteria: string };
   primary_model: number;
   /** Step whose results are the paper's primary scan (Table 1, rigor checks). Default: the latest unrestricted scan. */
@@ -179,25 +195,26 @@ export class StudyStore {
     criteria?: string;
     populationLabel?: string;
     primaryModel?: number;
+    profile?: Profile;
   }): StudyManifest {
     const criteria = opts.criteria?.trim() ?? "";
     const err = validateCriteria(criteria);
     if (err) throw new Error(`Invalid inclusion criteria: ${err}`);
-    const kind = opts.anchorType === "phenotype" ? "exwas" : "phewas";
+    const kind = opts.anchorType === "phenotype" ? "exwas" : opts.anchorType === "exposure" ? "phewas" : "ranges";
     const popSlug = opts.populationLabel ? `-${slugify(opts.populationLabel, 20)}` : criteria ? "-restricted" : "";
     const id = this.uniqueId(`${kind}-${opts.variable.toLowerCase()}${popSlug}`);
     const dir = this.dir(id);
     for (const sub of ["engine", "steps", "figures", "paper"]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
     this.pinEngine(dir);
-    const label = opts.anchorType === "phenotype" ? "ExWAS" : "PheWAS";
+    const label = opts.anchorType === "phenotype" ? "ExWAS" : opts.anchorType === "exposure" ? "PheWAS" : "Exposure ranges";
     const m: StudyManifest = {
       schema: 1,
       id,
-      title: opts.title ?? `${label} of ${opts.description ?? opts.variable}${opts.populationLabel ? ` in ${opts.populationLabel}` : ""}`,
+      title: opts.title ?? `${label} ${opts.anchorType === "profile" ? "for a" : "of"} ${opts.description ?? opts.variable}${opts.populationLabel ? ` in ${opts.populationLabel}` : ""}`,
       question: opts.question ?? "",
       created_at: nowIso(),
       source: "nhanes",
-      anchor: { type: opts.anchorType, variable: opts.variable, description: opts.description },
+      anchor: { type: opts.anchorType, variable: opts.variable, description: opts.description, ...(opts.profile ? { profile: opts.profile } : {}) },
       population: { label: opts.populationLabel ?? (criteria ? "restricted sample" : "all NHANES participants"), criteria },
       primary_model: opts.primaryModel ?? 6,
       steps: [],
@@ -341,8 +358,8 @@ quit(status = if (ok) 0 else 1)
 `;
 }
 
-export function statsFamily(type: StepType): "atlas_seed" | "scan" | "replication" | "evidence" {
-  return type === "atlas_seed" || type === "replication" || type === "evidence" ? type : "scan";
+export function statsFamily(type: StepType): "atlas_seed" | "scan" | "replication" | "evidence" | "ranges" {
+  return type === "atlas_seed" || type === "replication" || type === "evidence" || type === "ranges" ? type : "scan";
 }
 
 export function statsVersionFrom(engineSource: string, type: StepType): number {

@@ -107,7 +107,72 @@ export function summarizeMeta(m: StudyManifest, step: Step, rows: MetaRow[], mod
   };
 }
 
+export interface RangeRow {
+  exposure: string;
+  description?: string;
+  n: number;
+  n_similar: number;
+  cycles: string;
+  pct_at_min: number;
+  p05?: number;
+  p25?: number;
+  p50?: number;
+  p75?: number;
+  p95?: number;
+  population_p50?: number;
+  similar_p50?: number | null;
+  log2_ratio?: number;
+  error?: string | null;
+  atlas_n_phenotypes_fdr?: number | null;
+  atlas_top_phenotypes?: string | null;
+  atlas_top_descriptions?: string | null;
+}
+
+const sig = (x: number | null | undefined, d = 3) => (x === null || x === undefined || !Number.isFinite(x) ? null : Number(x.toPrecision(d)));
+
+export function rangeView(r: RangeRow) {
+  return {
+    exposure: r.exposure,
+    description: r.description,
+    p05: sig(r.p05), p25: sig(r.p25), median: sig(r.p50), p75: sig(r.p75), p95: sig(r.p95),
+    everyone_median: sig(r.population_p50),
+    fold_vs_everyone: r.log2_ratio === undefined || r.log2_ratio === null ? null : sig(2 ** r.log2_ratio, 2),
+    n: r.n, n_like_profile: r.n_similar, cycles: r.cycles,
+    share_at_lowest_value: r.pct_at_min,
+    caution: [r.n_similar < 50 ? `only ${r.n_similar} participants like this profile` : "", r.pct_at_min >= 0.5 ? `${Math.round(r.pct_at_min * 100)}% at the lowest value (likely below detection)` : ""].filter(Boolean).join("; ") || undefined,
+    atlas_phenotypes: r.atlas_top_descriptions ? `${r.atlas_n_phenotypes_fdr} FDR phenotypes in the atlas, e.g. ${r.atlas_top_descriptions}` : undefined,
+  };
+}
+
+export function loadRanges(store: StudyStore, m: StudyManifest, step: Step): RangeRow[] {
+  return store.readOutput<RangeRow[]>(m, step, "ranges") ?? [];
+}
+
 export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, model?: number, topN = 10): StepSummary | null {
+  if (step.type === "ranges") {
+    const rr = loadRanges(store, m, step);
+    if (!rr.length) return null;
+    const ok = rr.filter((r) => !r.error);
+    const targets = (step.params.targets as string[] | undefined) ?? [];
+    const reliable = ok.filter((r) => r.n_similar >= 50 && r.pct_at_min < 0.5);
+    return {
+      step: step.id, type: step.type, model: 0, models_available: [], n_tests: ok.length,
+      n_fdr05: 0, n_bonferroni05: 0, n_nominal05: 0, top: [],
+      extra: {
+        profile: (step.params.profile as Record<string, unknown>) ?? m.anchor.profile,
+        n_exposures: ok.length,
+        n_not_estimated: rr.length - ok.length,
+        note: "Percentiles are for people with this profile (survey-weighted quantile regression on the log scale, most recent cycles that measured each exposure). fold_vs_everyone compares the profile's median with the median of everyone in the reference population. These are population ranges, not a prediction for one person.",
+        ...(targets.length && targets.length <= topN * 3
+          ? { ranges: ok.map(rangeView) }
+          : {
+              higher_than_everyone: reliable.filter((r) => (r.log2_ratio ?? 0) > 0).slice(0, topN).map(rangeView),
+              lower_than_everyone: reliable.filter((r) => (r.log2_ratio ?? 0) < 0).slice(0, topN).map(rangeView),
+            }),
+        not_estimated: rr.filter((r) => r.error).slice(0, 10).map((r) => ({ exposure: r.exposure, reason: r.error })),
+      },
+    };
+  }
   const rows = loadMeta(store, m, step);
   if (!rows.length && step.type !== "replication") return null;
   const base = summarizeMeta(m, step, rows, model, topN);

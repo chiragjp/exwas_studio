@@ -192,6 +192,11 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
         return `${tag} (step ${s.id}): to examine the shape of association, continuous exposures were categorised at survey-weighted quantiles (${((pr.quantile_breaks as number[]) ?? [0, 0.25, 0.5, 0.75, 1]).join(", ")}) and compared with the lowest category.`;
       case "vibration":
         return `${tag} (step ${s.id}): vibration of effects was assessed by re-estimating associations across ${models ?? "all nine atlas adjustment models"}.`;
+      case "ranges": {
+        const prof = pr.profile as Record<string, unknown> | undefined;
+        const conditioned = ["age (with a quadratic term)", "sex", prof?.ethnicity ? "race/ethnicity" : "", prof?.pir !== undefined ? "income-to-poverty ratio" : ""].filter(Boolean).join(", ");
+        return `${tag} (step ${s.id}): for each continuous exposure, the 5th, 25th, 50th, 75th and 95th percentiles for the profile were estimated by quantile regression of the log10 exposure on ${conditioned}, weighted by the NHANES survey weights divided by the number of cycles pooled, in the ${pr.recent_cycles ?? 2} most recent cycles that measured the exposure${prof?.age !== undefined && Number(prof.age) >= 18 ? " among adults" : " among participants under 18"} (quantreg), and compared with the weighted median of the whole reference population.`;
+      }
       case "evidence":
         return `${tag} (step ${s.id}): associations passing ${pr.filter ?? "fdr"} in step ${pr.source_step_id} were compared with the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com), matching NHANES variables to atlas entities by identifier or shared ontology term. For each association we counted papers and independent cohorts and the direction reported; findings were considered externally supported when non-NHANES studies (≥2 papers and ≥2 cohorts) agreed with the NHANES direction in ≥60% of records. Where the atlas had no entity, or no literature, for the exposure or the phenotype, the association was reported as not covered rather than as lacking evidence${pr.related_outcomes === false ? "" : "; literature on related outcomes (listed in the entity map) was reported separately and not counted as support"}.`;
       default:

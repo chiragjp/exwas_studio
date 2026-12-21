@@ -10,7 +10,7 @@ import { changedInputs, dataFingerprint, shortFingerprint } from "./fingerprint.
 import { renderManuscript } from "./paper.js";
 import { compareMeta, chooseModel, loadMeta, type MetaRow } from "./results.js";
 import { isRunning, startRun, syncStudy } from "./runner.js";
-import { nowIso, statsFamily, StudyStore, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
+import { nowIso, profileLabel, slugify, statsFamily, StudyStore, type Profile, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
 
 export interface CatalogEntry {
   variable: string;
@@ -80,7 +80,7 @@ export class Studio {
   }
 
   async newStudy(opts: {
-    anchorType: AnchorType;
+    anchorType: Exclude<AnchorType, "profile">;
     variable: string;
     title?: string;
     question?: string;
@@ -177,17 +177,69 @@ export class Studio {
         if (p.related_outcomes === false) out.related_outcomes = false;
         break;
       }
+      case "ranges": {
+        const prof = (p.profile ?? m.anchor.profile) as Profile | undefined;
+        if (!prof || typeof prof.age !== "number" || !["male", "female"].includes(prof.sex)) throw new Error("A ranges step needs a profile with at least age (years) and sex ('male' or 'female').");
+        if (prof.age < 1 || prof.age > 85) throw new Error("Profile age must be between 1 and 85 (NHANES top-codes age at 80 or 85).");
+        out.profile = prof;
+        out.recent_cycles = p.recent_cycles ?? 2;
+        if (p.min_fit_n) out.min_fit_n = p.min_fit_n;
+        if (p.atlas_model) out.atlas_model = p.atlas_model;
+        delete out.models;
+        break;
+      }
       default:
         throw new Error(`Unknown analysis type ${type}`);
     }
     return out;
   }
 
-  async addAnalysis(m: StudyManifest, a: { type: StepType; title: string; rationale: string; prespecified: boolean; params: Record<string, any>; run: boolean }) {
-    const params = this.buildParams(m, a.type, a.params);
+  async addAnalysis(m: StudyManifest, a: { type: StepType; title: string; rationale: string; prespecified: boolean; params: Record<string, any>; run: boolean; wait?: boolean }) {
+    if (m.anchor.type === "profile" && a.type !== "ranges") throw new Error("A profile study holds exposure-range steps only; start an ExWAS or PheWAS study for association analyses.");
+    const raw = { ...a.params };
+    if (a.type === "ranges" && raw.category && !raw.targets) raw.targets = await this.exposuresInCategory(String(raw.category));
+    const params = this.buildParams(m, a.type, raw);
     const step = this.store.addStep(m, { type: a.type, title: a.title, rationale: a.rationale, prespecified: a.prespecified, params });
-    if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.type === "replication" || a.type === "evidence" });
+    const quick = a.type === "replication" || a.type === "evidence" || (a.type === "ranges" && Array.isArray(params.targets) && params.targets.length <= 60);
+    if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.wait ?? quick });
     return { m: this.study(m.id), step };
+  }
+
+  /** Exposures whose atlas category or subcategory matches (case-insensitive substring), e.g. "metals", "pfas", "phthalates". */
+  async exposuresInCategory(category: string): Promise<string[]> {
+    const cat = await this.catalog();
+    const c = category.toLowerCase();
+    const hits = cat.filter((e) => e.kind === "exposure" && [e.category, e.subcategory].some((x) => (x ?? "").toLowerCase().includes(c)));
+    if (!hits.length) {
+      const cats = [...new Set(cat.filter((e) => e.kind === "exposure").flatMap((e) => [e.category, e.subcategory]).filter(Boolean))].sort();
+      throw new Error(`No exposures in category "${category}". Categories: ${cats.join(", ")}`);
+    }
+    return hits.map((e) => e.variable);
+  }
+
+  /** "People like me": a study whose anchor is a demographic profile; starts with the exposure ranges for it. */
+  async newProfileStudy(opts: { profile: Profile; criteria?: string; populationLabel?: string; targets?: string[]; category?: string; recentCycles?: number; minFitN?: number; wait?: boolean; title?: string }) {
+    const label = profileLabel(opts.profile);
+    const m = this.store.create({
+      anchorType: "profile",
+      variable: slugify(label, 30),
+      description: label,
+      title: opts.title,
+      criteria: opts.criteria,
+      populationLabel: opts.populationLabel,
+      profile: opts.profile,
+    });
+    this.current = m.id;
+    const { m: m2, step } = await this.addAnalysis(m, {
+      type: "ranges",
+      title: `Exposure ranges for a ${label}${opts.category ? ` (${opts.category})` : ""}`,
+      rationale: "Starting point: the survey-weighted distribution of each exposure for people with this profile.",
+      prespecified: true,
+      params: { targets: opts.targets, category: opts.category, recent_cycles: opts.recentCycles, min_fit_n: opts.minFitN },
+      run: true,
+      wait: opts.wait,
+    });
+    return { m: m2, step };
   }
 
   // ---------------------------------------------------------------- refresh

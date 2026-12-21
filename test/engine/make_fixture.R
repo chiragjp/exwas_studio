@@ -39,8 +39,9 @@ for (s in series) {
   table_names[[length(table_names) + 1]] <- tibble(Data.File.Name = dt, series = s, component = "DEMO", Begin.Year = years[[s]])
   add_vars(dt, s, c("RIDAGEYR", "RIAGENDR", "RIDEXPRG"), c("Age in years", "Gender", "Pregnancy status at exam"))
 
-  # exposures (blood metals, cotinine), urinary phthalate, categorical smoking
-  cd <- exp(rnorm(N, -1, .8)); pb <- exp(rnorm(N, .5, .6)); cot <- exp(rnorm(N, -2, 2.2))
+  # exposures (blood metals, cotinine), urinary phthalate, categorical smoking;
+  # lead rises with age and is higher in men (for the profile ranges test)
+  cd <- exp(rnorm(N, -1, .8)); pb <- exp(rnorm(N, .5 + .012 * (age - 45) + .25 * (sex == 1), .6)); cot <- exp(rnorm(N, -2, 2.2))
   ucr <- runif(N, 30, 250); mep <- exp(rnorm(N, 4, 1)) * ucr / 100
   smk <- sample(c(1, 2), N, TRUE)
   diab <- rbinom(N, 1, .12)
