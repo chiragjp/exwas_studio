@@ -229,6 +229,8 @@ export function createServer(cfg: StudioConfig): McpServer {
           label: z.string().optional(),
         }).optional().describe("For ranges: the person to describe (defaults to the study's profile)"),
         category: z.string().optional().describe("For ranges: only exposures of this atlas category, e.g. 'metals'"),
+        null_splits: z.number().int().min(0).max(200).optional().describe("For stratified: also calibrate the between-stratum test against N random pseudo-strata splits (labels shuffled within cycle), reporting how many 'differences' a scan finds by chance. 20-60 is typical; costs N refits of the interaction model"),
+        null_model: z.number().int().min(1).max(9).optional().describe("For stratified null calibration: the model to calibrate (default: the first requested)"),
         recent_cycles: z.number().int().min(1).max(5).optional().describe("For ranges: most recent N cycles per exposure (default 2)"),
         discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
         replication: z.array(z.string()).optional().describe("For replication: replication cycles"),

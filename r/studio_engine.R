@@ -524,6 +524,20 @@ studio_scan <- function(params, out_dir, nhanes_db) {
       ih <- studio_interaction(con_factory, pairs, opts, strata)
       het <- ih$het
       if (nrow(ih$errors)) errors <- dplyr::bind_rows(errors, ih$errors |> dplyr::mutate(stratum = "between"))
+      n_null <- if (is.null(params$null_splits)) 0L else as.integer(params$null_splits)
+      if (n_null > 0 && length(ih$by_pair)) {
+        primary <- if (is.null(params$null_model)) opts$scenarios[1] else ATLAS_SCENARIOS[as.integer(params$null_model)]
+        studio_log(sprintf("null calibration: %d pseudo-splits, model %s", n_null, primary))
+        nul <- interaction_null(ih$by_pair, opts, vapply(strata, `[[`, "", "label"), n_null, primary)
+        write_table(nul, out_dir, "null_calibration")
+        obs <- het[het$scenario == primary & !is.na(het$p_heterogeneity), , drop = FALSE]
+        null_summary <- list(model = match(primary, ATLAS_SCENARIOS), n_splits = n_null,
+          observed_fdr05 = sum(obs$p_heterogeneity_fdr < 0.05), observed_p05 = sum(obs$p_heterogeneity < 0.05), n_tested = nrow(obs),
+          null_mean_fdr05 = mean(nul$n_fdr05), null_max_fdr05 = max(nul$n_fdr05),
+          null_share_p05 = sum(nul$n_p05) / sum(nul$n_tested),
+          empirical_p = (1 + sum(nul$n_fdr05 >= sum(obs$p_heterogeneity_fdr < 0.05))) / (1 + n_null))
+        jsonlite::write_json(null_summary, file.path(out_dir, "null_summary.json"), auto_unbox = TRUE, digits = NA)
+      }
       # keep Cochran's Q alongside for comparison
       cq <- studio_stratum_heterogeneity(meta)
       if (nrow(cq) && nrow(het)) het <- het |> dplyr::left_join(cq |> dplyr::select(phenotype, exposure, term, model_number, p_cochran = p_heterogeneity, min_k = min_k), by = c("phenotype", "exposure", "term", "model_number"))
@@ -677,13 +691,35 @@ studio_interaction <- function(con_factory, pairs, opts, strata) {
     r
   }
   het <- dplyr::bind_rows(if (opts$cores > 1 && .Platform$OS.type == "unix") parallel::mclapply(names(by_pair), fit_one, mc.cores = opts$cores) else lapply(names(by_pair), fit_one))
-  if (!nrow(het)) return(list(het = tibble(), errors = errors))
+  if (!nrow(het)) return(list(het = tibble(), errors = errors, by_pair = by_pair))
   if (!"scenario" %in% colnames(het)) het$scenario <- NA_character_
   het <- het |> dplyr::mutate(model_number = match(scenario, ATLAS_SCENARIOS), term = "expo", strata = paste(labels, collapse = ";"), method = "interaction") |>
     dplyr::group_by(model_number) |>
     dplyr::mutate(p_heterogeneity_fdr = ifelse(is.na(p_heterogeneity), NA_real_, stats::p.adjust(p_heterogeneity, "BH"))) |>
     dplyr::ungroup() |> dplyr::arrange(p_heterogeneity)
-  list(het = het, errors = errors)
+  list(het = het, errors = errors, by_pair = by_pair)
+}
+
+# Null calibration: shuffle stratum labels within each cycle (keeping each
+# cycle's stratum sizes), refit the interaction test for every pair, and count
+# how many "differences" a scan finds when there are none. Data are loaded once.
+interaction_null <- function(by_pair, opts, labels, n_splits, scenario, seed = 1) {
+  keys <- names(by_pair)
+  one_split <- function(i) {
+    set.seed(seed + i)
+    ps <- vapply(keys, function(key) {
+      d <- by_pair[[key]]
+      d <- d[, colSums(is.na(d)) == 0, drop = FALSE]
+      d$stratum <- stats::ave(d$stratum, d$unit, FUN = function(z) z[sample.int(length(z))])
+      parts <- strsplit(key, "|", fixed = TRUE)[[1]]
+      adj_all <- nhanespewas::adjustment_scenario_for_variable(parts[2], parts[1])
+      r <- tryCatch(interaction_fit(d, scenario, adj_all, opts$extra_covariates, labels), error = function(e) tibble(p_heterogeneity = NA_real_))
+      if ("p_heterogeneity" %in% colnames(r)) r$p_heterogeneity[1] else NA_real_
+    }, numeric(1))
+    ok <- !is.na(ps)
+    tibble(split = i, n_tested = sum(ok), n_p05 = sum(ps[ok] < 0.05), n_fdr05 = sum(stats::p.adjust(ps[ok], "BH") < 0.05))
+  }
+  dplyr::bind_rows(if (opts$cores > 1 && .Platform$OS.type == "unix") parallel::mclapply(seq_len(n_splits), one_split, mc.cores = opts$cores, mc.preschedule = FALSE) else lapply(seq_len(n_splits), one_split))
 }
 
 # replication: split an earlier step's per-unit estimates into discovery and

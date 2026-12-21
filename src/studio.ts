@@ -150,6 +150,8 @@ export class Studio {
         }
         out.strata = p.strata;
         if (p.heterogeneity_method === "cochran") out.heterogeneity_method = "cochran";
+        if (p.null_splits) out.null_splits = Math.min(200, Math.max(0, Math.round(p.null_splits)));
+        if (p.null_model) out.null_model = p.null_model;
         break;
       }
       case "replication": {

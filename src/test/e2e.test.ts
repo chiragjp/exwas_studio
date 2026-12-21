@@ -59,10 +59,12 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   assert.equal(typeof repSum.extra!.n_discovered, "number");
 
   // stratified by sex (sex is dropped as an adjuster within strata)
-  const strat = await run("stratified", "By sex", { models: [6], strata: [{ label: "men", criteria: "RIAGENDR == 1" }, { label: "women", criteria: "RIAGENDR == 2" }], min_n_after: 30 });
+  const strat = await run("stratified", "By sex", { models: [6], strata: [{ label: "men", criteria: "RIAGENDR == 1" }, { label: "women", criteria: "RIAGENDR == 2" }], min_n_after: 30, null_splits: 5 });
   assert.deepEqual((summarizeStep(studio.store, m, strat)!.extra!.strata as string[]).sort(), ["men", "women"]);
   const het = studio.store.readOutput<any[]>(m, studio.store.getStep(m, strat.id), "heterogeneity")!;
   const hetCd = het.find((r) => r.exposure === "LBXBCD" && Number(r.model_number) === 6);
+  const nul = summarizeStep(studio.store, m, studio.store.getStep(m, strat.id))!.extra!.null_calibration as any;
+  assert.ok(nul && nul.n_splits === 5 && nul.null_share_p05 >= 0 && nul.null_share_p05 <= 1 && nul.empirical_p > 0, JSON.stringify(nul));
   assert.ok(hetCd && hetCd.method === "interaction" && hetCd.p_heterogeneity > 0 && hetCd.p_heterogeneity <= 1 && hetCd.df > 0, JSON.stringify(het.slice(0, 3)));
 
   // sensitivity on the scan's hits, dose-response and vibration
