@@ -1,0 +1,185 @@
+/**
+ * End-to-end test against the synthetic NHANES fixture (test/engine/make_fixture.R).
+ * Needs Rscript with nhanespewas installed; skipped otherwise.
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadConfig } from "../config.js";
+import { renderManuscript, writeSection } from "../paper.js";
+import { compareMeta, loadMeta, summarizeStep } from "../results.js";
+import { startRun } from "../runner.js";
+import { Studio } from "../studio.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const hasPyDuck = spawnSync("python3", ["-c", "import duckdb"], { stdio: "ignore" }).status === 0;
+const hasR = spawnSync("Rscript", ["-e", "library(nhanespewas)"], { stdio: "ignore" }).status === 0;
+
+test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespewas not available", timeout: 900_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "exwas-studio-"));
+  const data = path.join(tmp, "data");
+  execFileSync("Rscript", [path.join(ROOT, "test", "engine", "make_fixture.R"), data], { stdio: "ignore" });
+  if (hasPyDuck) execFileSync("python3", [path.join(ROOT, "test", "engine", "make_evidence_fixture.py"), path.join(data, "exposomeatlas", "parquet")], { stdio: "ignore" });
+  const cfg = loadConfig({ ...process.env, EXWAS_STUDIO_DATA_DIR: data, EXWAS_STUDIO_HOME: path.join(tmp, "studies"), EXWAS_STUDIO_CORES: "1" });
+  const studio = new Studio(cfg);
+
+  // catalog
+  const hits = await studio.findVariable("cadmium", "exposure");
+  assert.equal(hits[0].variable, "LBXBCD");
+
+  // ExWAS study in adults with diabetes
+  const { m } = await studio.newStudy({ anchorType: "phenotype", variable: "LBXGLU", criteria: "DIQ010 == 1 & RIDAGEYR >= 20", populationLabel: "adults with diabetes" });
+  assert.equal(m.population.criteria, "DIQ010 == 1 & RIDAGEYR >= 20");
+  const seed = summarizeStep(studio.store, m, m.steps[0]);
+  assert.equal(seed?.top[0].target, "LBXBCD");
+
+  const run = async (type: any, title: string, params: Record<string, unknown>) => {
+    const { step } = await studio.addAnalysis(m, { type, title, rationale: "test", prespecified: true, params, run: false });
+    await startRun(studio.store, m, step, { reason: "initial", wait: true });
+    const last = studio.store.lastRun(step)!;
+    assert.equal(last.status, "done", `${step.id} ${type} failed: ${last.error}\n${fs.readFileSync(path.join(studio.store.stepDir(m, step), "log.txt"), "utf8").slice(-1500)}`);
+    return step;
+  };
+
+  // inclusion criteria with a criteria variable from another table (DIQ010)
+  const scan = await run("scan", "ExWAS in adults with diabetes", { models: [1, 6], min_n_after: 80 });
+  const scanSum = summarizeStep(studio.store, m, scan)!;
+  assert.equal(scanSum.top[0].target, "LBXBCD");
+  const samples = JSON.parse(fs.readFileSync(path.join(studio.store.outputDir(m, scan), "samples.json"), "utf8"));
+  assert.ok(samples.every((s: any) => s.n_after_criteria < s.n_merged / 4), "criteria should restrict the sample");
+  assert.ok(samples.filter((s: any) => s.unit === "F").every((s: any) => s.n_after_criteria > 50), "cycle F must use DIQ_F, not the P_DIQ decoy");
+
+  // replication by cycle
+  const rep = await run("replication", "Discovery A-C, replication D-F", { source_step_id: scan.id, discovery: ["A", "B", "C"], replication: ["D", "E", "F"] });
+  const repSum = summarizeStep(studio.store, m, rep)!;
+  assert.equal(typeof repSum.extra!.n_discovered, "number");
+
+  // stratified by sex (sex is dropped as an adjuster within strata)
+  const strat = await run("stratified", "By sex", { models: [6], strata: [{ label: "men", criteria: "RIAGENDR == 1" }, { label: "women", criteria: "RIAGENDR == 2" }], min_n_after: 30, null_splits: 5 });
+  assert.deepEqual((summarizeStep(studio.store, m, strat)!.extra!.strata as string[]).sort(), ["men", "women"]);
+  const het = studio.store.readOutput<any[]>(m, studio.store.getStep(m, strat.id), "heterogeneity")!;
+  const hetCd = het.find((r) => r.exposure === "LBXBCD" && Number(r.model_number) === 6);
+  const nul = summarizeStep(studio.store, m, studio.store.getStep(m, strat.id))!.extra!.null_calibration as any;
+  assert.ok(nul && nul.n_splits === 5 && nul.null_share_p05 >= 0 && nul.null_share_p05 <= 1 && nul.empirical_p > 0, JSON.stringify(nul));
+  assert.ok(String(hetCd?.stratum_slope_ses ?? "").split(";").length === 2, JSON.stringify(hetCd));
+  assert.ok(hetCd && hetCd.method === "interaction" && hetCd.p_heterogeneity > 0 && hetCd.p_heterogeneity <= 1 && hetCd.df > 0, JSON.stringify(het.slice(0, 3)));
+
+  // sensitivity on the scan's hits, dose-response and vibration
+  const sens = await run("sensitivity", "Adjust for cotinine", { targets_from: { step_id: scan.id, filter: "fdr" }, extra_covariates: ["LBXCOT"], models: [6], min_n_after: 80 });
+  assert.ok((sens.params.targets as string[]).includes("LBXBCD"));
+  const dose = await run("dose_response", "Quartiles", { targets: ["LBXBCD"], models: [6], min_n_after: 80 });
+  assert.ok(loadMeta(studio.store, m, dose).some((r) => r.term === "expoq4"));
+  const vib = await run("vibration", "All models", { targets: ["LBXBCD", "LBXBPB"], min_n_after: 80 });
+  assert.equal(new Set(loadMeta(studio.store, m, vib).map((r) => r.model_number)).size, 9);
+
+  // literature triangulation (Exposome Evidence Atlas)
+  if (hasPyDuck) {
+    // a study-local 'related outcome' map row: glucose -> type 2 diabetes
+    const mapFile = path.join(studio.store.dir(m.id), "engine", "evidence_entity_map.csv");
+    const mapOrig = fs.readFileSync(mapFile, "utf8");
+    fs.appendFileSync(mapFile, "LBXGLU,EAO-0003,related,test only\n");
+    const ev = await run("evidence", "Literature evidence for hits", { source_step_id: scan.id, filter: "fdr" });
+    fs.writeFileSync(mapFile, mapOrig);
+    const evs = summarizeStep(studio.store, m, ev)!;
+    const cov = evs.extra!.coverage as Record<string, number>;
+    assert.equal(Object.values(cov).reduce((a, b) => a + b, 0), evs.extra!.n_targets);
+    assert.ok(Number(evs.extra!.n_atlas_can_answer) >= 1, JSON.stringify(evs.extra));
+    assert.equal(Number(evs.extra!.n_atlas_can_answer) + Number(evs.extra!.n_not_covered), evs.extra!.n_targets);
+    // related-outcome literature is reported, but never counted as papers or support
+    const rel = (evs.extra!.related_outcome_literature as any[]).find((r) => r.target === "LBXBCD");
+    assert.ok(rel && rel.papers === 1 && rel.external_papers === 1, JSON.stringify(evs.extra));
+    assert.equal(evs.extra!.n_externally_supported, 1, JSON.stringify(evs.extra));
+    const row = (evs.extra!.evidence as any[])[0];
+    assert.equal(row.target, "LBXBCD");
+    assert.equal(row.papers, 4); // includes the NHANES-based paper; nhanes_atlas layer excluded
+    assert.equal(row.external_label, "partial");
+  }
+
+  // figures
+  const fig = await studio.figure(m, scan, { kind: "forest" });
+  assert.ok(fs.existsSync(fig.png));
+  const conc = await studio.figure(m, scan, { kind: "concordance", compareStep: m.steps[0] });
+  assert.ok(fs.existsSync(conc.pdf));
+
+  // living manuscript
+  writeSection(studio.store, m, "results", "We found {{s02.n_fdr}} association(s); cadmium β = {{s02.hit.LBXBCD.estimate|2}} (p = {{s02.hit.LBXBCD.p|p}}). {{s03.n_replicated}} replicated. {{s99.nothing}}");
+  const r = renderManuscript(studio.store, m);
+  const text = fs.readFileSync(r.file, "utf8");
+  assert.deepEqual(r.unresolved, ["s99.nothing"]);
+  assert.match(text, new RegExp(`We found ${scanSum.n_fdr05} association`));
+  assert.match(text, /### Statistical analysis/);
+  assert.match(text, /adults with diabetes/);
+
+  // refresh: nothing changed
+  let report = await studio.refresh(m, { checkOnly: true, force: false });
+  assert.ok(report.every((x) => x.action === "up to date"), JSON.stringify(report));
+
+  // simulate a data refresh: a newer NHANES build appears in the data dir
+  fs.copyFileSync(path.join(data, "nhanes_fixture.sqlite"), path.join(data, "nhanes_fixture_v2.sqlite"));
+  execFileSync("sqlite3", [path.join(data, "nhanes_fixture_v2.sqlite"), "PRAGMA user_version = 2;"], { stdio: "ignore" });
+  const cfg2 = loadConfig({ ...process.env, EXWAS_STUDIO_DATA_DIR: data, EXWAS_STUDIO_HOME: path.join(tmp, "studies"), EXWAS_STUDIO_CORES: "1" });
+  assert.match(cfg2.nhanesDb!, /v2/);
+  const studio2 = new Studio(cfg2);
+  const m2 = studio2.study(m.id);
+  report = await studio2.refresh(m2, { checkOnly: true, force: false });
+  assert.ok(report.filter((x) => x.action === "stale").length >= 6, JSON.stringify(report));
+  report = await studio2.refresh(m2, { checkOnly: false, force: false });
+  assert.ok(report.filter((x) => x.action === "re-run").length >= 6, JSON.stringify(report));
+  const changes = fs.readFileSync(path.join(studio2.store.dir(m.id), "CHANGES.md"), "utf8");
+  assert.match(changes, /refresh/);
+  assert.ok(fs.existsSync(path.join(studio2.store.stepDir(m2, studio2.store.getStep(m2, scan.id)), "history")));
+  const cmp = compareMeta(m2, loadMeta(studio2.store, m2, studio2.store.getStep(m2, scan.id)), loadMeta(studio2.store, m2, studio2.store.getStep(m2, scan.id)), 6);
+  assert.equal(cmp.correlation === null || cmp.correlation > 0.99, true);
+
+  // engine pinning: nothing to upgrade; a changed pinned engine makes steps stale
+  assert.equal(studio2.upgradeEngine(m2).changed, false);
+  // an edit that does not touch the statistics leaves every step up to date
+  const pinned = path.join(studio2.store.dir(m.id), "engine", "studio_engine.R");
+  fs.appendFileSync(pinned, "\n# local edit\n");
+  report = await studio2.refresh(m2, { checkOnly: true, force: false });
+  assert.ok(report.every((x) => x.action !== "stale"), JSON.stringify(report));
+  // bumping the scan statistics version makes scan-family steps stale, not the atlas seed or evidence
+  fs.writeFileSync(pinned, fs.readFileSync(pinned, "utf8").replace(/scan = (\d+)L/, (_s, n) => `scan = ${Number(n) + 1}L`));
+  report = await studio2.refresh(m2, { checkOnly: true, force: false });
+  const statsStale = report.filter((x) => x.reasons.some((r) => r.startsWith("engine statistics updated")));
+  assert.ok(statsStale.length >= 4, JSON.stringify(report));
+  assert.ok(statsStale.every((x) => !["atlas_seed", "evidence", "replication"].includes(x.type)), JSON.stringify(report));
+  assert.equal(studio2.upgradeEngine(m2).changed, true);
+
+  // PheWAS (reverse) study for cotinine
+  const { m: p } = await studio2.newStudy({ anchorType: "exposure", variable: "LBXCOT" });
+  const { step: pscan } = await studio2.addAnalysis(p, { type: "scan", title: "PheWAS", rationale: "test", prespecified: true, params: { models: [6] }, run: false });
+  await startRun(studio2.store, p, pscan, { reason: "initial", wait: true });
+  const ps = summarizeStep(studio2.store, p, pscan)!;
+  assert.equal(ps.top[0].target, "BMXBMI");
+  assert.ok(ps.top[0].estimate < 0);
+  const { step: prep } = await studio2.addAnalysis(p, { type: "replication", title: "A-C vs D-F", rationale: "test", prespecified: true, params: { source_step_id: pscan.id, discovery: ["A", "B", "C"], replication: ["D", "E", "F"] }, run: true });
+  const prs = summarizeStep(studio2.store, p, studio2.store.getStep(p, prep.id))!;
+  assert.equal(prs.extra!.n_replicated, 1, JSON.stringify(prs.extra));
+  if (hasPyDuck) {
+    const { step: pev } = await studio2.addAnalysis(p, { type: "evidence", title: "Literature", rationale: "test", prespecified: true, params: { source_step_id: pscan.id }, run: true });
+    const pes = summarizeStep(studio2.store, p, studio2.store.getStep(p, pev.id))!;
+    assert.equal(pes.extra!.n_externally_supported, 1, JSON.stringify(pes.extra)); // cotinine via the manual entity map
+  }
+
+  // "people like me": exposure ranges for a demographic profile
+  const { m: prof, step: prStep } = await studio2.newProfileStudy({ profile: { age: 60, sex: "male" }, wait: true });
+  assert.equal(studio2.store.lastRun(studio2.store.getStep(prof, prStep.id))?.status, "done", fs.readFileSync(path.join(studio2.store.stepDir(prof, prStep), "log.txt"), "utf8").slice(-1500));
+  const prSum = summarizeStep(studio2.store, prof, studio2.store.getStep(prof, prStep.id))!;
+  assert.equal((prSum.extra!.coverage as any).estimated, 4, JSON.stringify(prSum.extra));
+  assert.equal(prSum.extra!.compared_with, "everyone");
+  const higher = prSum.extra!.higher_than_reference as any[];
+  assert.equal(higher[0].exposure, "LBXBPB", JSON.stringify(prSum.extra)); // planted: lead rises with age, higher in men
+  assert.ok(higher[0].fold_vs_reference > 1.1 && higher[0].p05 < higher[0].median && higher[0].median < higher[0].p95);
+  await assert.rejects(studio2.addAnalysis(prof, { type: "scan", title: "x", rationale: "x", prespecified: true, params: {}, run: false }));
+  // a restricted reference population (pregnant women), one exposure, more cycles
+  const { m: pg, step: pgs } = await studio2.newProfileStudy({ profile: { age: 30, sex: "female" }, criteria: "RIDEXPRG == 1", populationLabel: "pregnant women", targets: ["LBXBPB"], recentCycles: 6, minFitN: 60 });
+  const pgRun = studio2.store.lastRun(studio2.store.getStep(pg, pgs.id))!;
+  assert.equal(pgRun.status, "done", pgRun.error);
+  assert.equal((summarizeStep(studio2.store, pg, studio2.store.getStep(pg, pgs.id))!.extra!.ranges as any[])[0].exposure, "LBXBPB");
+  assert.match(renderManuscript(studio2.store, studio2.study(prof.id)).file, /manuscript\.md$/);
+});

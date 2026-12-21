@@ -1,0 +1,3 @@
+nhanes_code,entity_id,relation,note
+LBXCOT,EAX-0166,same,cotinine (no ATX- id in the export)
+LBXBPB,EAX-0388,same,blood lead -> lead (CHEBI:25016)

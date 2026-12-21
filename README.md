@@ -1,3 +1,156 @@
-# exwas_studio
+# exwas-studio
 
-Focused, reproducible ExWAS/PheWAS analysis and paper-writing agent. The first version is under review in a pull request.
+**A focused, reproducible agent for writing ExWAS and PheWAS papers on the exposome–phenome atlas.**
+
+[ExposomeQL](https://github.com/chiragjp/exposomeql) (live at [ea.exposomeatlas.com](https://ea.exposomeatlas.com)) exposes ~74 tools: a broad, open-ended analysis surface. exwas-studio is the opposite: about 15 tools that take **one question** from an atlas entry (e.g. [fasting glucose](https://pe.exposomeatlas.com/?phenotype=LBXGLU)) to a paper you could submit, with every number traceable to a script that can be re-run, and re-run automatically when the data is refreshed.
+
+- **Two entry points.** *ExWAS:* start from a phenotype and scan every exposure. *PheWAS (reverse):* start from an exposure and scan every phenotype, i.e. "what is the evidence for this exposure across the phenome?"
+- **Populations.** Restrict a study with inclusion criteria, e.g. pregnant participants (`RIDEXPRG == 1`) or adults with diabetes (`DIQ010 == 1 & RIDAGEYR >= 20`). Criteria variables are pulled from their own NHANES tables and linked by `SEQN`.
+- **The atlas method, recomputed.** Each pair is estimated within each survey cycle with nhanespewas (`pe_by_table_flex_adjust`, survey-weighted, phenotype in SD units, log10 + SD-scaled exposures), then combined with UWLS meta-analysis and BH-FDR. This mirrors `pipeline/pe_by_tables_adj.R` and `pipeline/pe_meta_uwls_adj.R`, so a recomputed scan in all participants should reproduce the published atlas. Use `compare_steps s01 s02` to check.
+- **Three ways in.** Phenotype-first (ExWAS), exposure-first (PheWAS), or **people like me**: `profile_ranges` takes a demographic profile (age, sex, optionally ethnicity and income-to-poverty ratio, plus criteria such as pregnancy) and returns survey-weighted 5th–95th percentiles of every exposure for that profile (quantile regression of the log10 exposure, most recent cycles per exposure), how the profile's median compares with everyone's, and the phenotypes each exposure is associated with in the atlas. These are population ranges, not a person's own levels or risk.
+- **A small set of analyses**, each a logged step with a rationale and a *pre-specified / exploratory* label: `scan`, `replication` (discovery vs replication cycles), `stratified` (with between-stratum heterogeneity), `sensitivity` (extra covariates / narrower criteria), `dose_response` (quantiles), `vibration` (all 9 adjustment models), and `evidence`: triangulate hits against the literature layer of the [Exposome Evidence Atlas](https://evidence.exposomeatlas.com) (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for external support).
+- **Reproducible by construction.** Each step folder holds `params.json`, the exact `analysis.R` that produced `output/`, and the R log; the study pins its own copy of the engine; `run_all.R` re-runs everything from raw data.
+- **Auto-refresh.** Every run records a fingerprint of the data it read. When a new NHANES or atlas build appears, `exwas-studio refresh --all` re-runs stale steps in order, keeps the old outputs in `history/`, writes what changed to `CHANGES.md`, and re-renders the manuscript.
+- **A living manuscript.** Methods are generated from the manifest and run records. Prose uses tokens (`{{s02.n_fdr}}`, `{{s02.hit.LBXBCD.estimate|3}}`, `{{s03.replication_rate|pct}}`) instead of typed numbers, so the paper updates when the data does. A rigor checklist (whole-scan context, FDR, all cycles, replication, robustness, pre-registration labels) is appended to every render: the built-in answer to the formulaic single-factor NHANES papers described by [Suchak et al., PLoS Biol 2025](https://doi.org/10.1371/journal.pbio.3003152).
+
+## Mortality vibration of effects (specification curves)
+
+`r/studio_voe_survival.R` asks how much an exposure → all-cause mortality hazard ratio (NHANES linked to the National Death Index) moves across defensible analytic choices, and which choices move it:
+
+- **Specification space:** every subset of 12 adjustment blocks (sex, race/ethnicity, income, education, smoking, BMI, kidney function [eGFR, urine ACR], albumin, cholesterol, self-rated health, prevalent disease [CVD, cancer, diabetes], fish intake [blood mercury, EPA+DHA]) × lag (0 or 2 years excluded) × time scale (time on study or attained age) = 16,384 Cox models per exposure, all on the same complete-case sample. Age and survey cycle are always adjusted.
+- **Explanations:** the average shift in log HR when each block is added (`block_effects.csv`), strata (sex, women under/over 50, age, income, never smokers, healthy participants), causes of death (CVD, cancer, other), 5-year lag, exposure × modifier interactions, what the exposure tracks (`correlates.csv`), and quartile HRs.
+- PFOA and PFOS are harmonised across the 2013+ split into linear and branched isomers, so they cover 2003-2016.
+
+```
+Rscript r/voe_survival_cli.R --db $EXWAS_STUDIO_NHANES_DB --out voe_pfas --cores 8
+Rscript r/voe_survival_cli.R --db ... --exposures LBXBCD,LBXTHG --quick   # 64 covariate sets, lag 0
+```
+
+Test fixture with a known answer (PFAS have no effect; confounded by income and albumin): `Rscript test/engine/make_voe_fixture.R /tmp/fx.sqlite`.
+
+## A session
+
+```
+> I want to write an ExWAS paper on fasting glucose in adults with diabetes.
+
+find_variable("fasting glucose")                → LBXGLU
+study_new(phenotype="LBXGLU", criteria="DIQ010 == 1 & RIDAGEYR >= 20",
+          population_label="adults with diabetes")
+   → s01 atlas seed: 744 exposures, 86 at FDR<5% (all participants)
+add_analysis(type="scan", title="ExWAS in adults with diabetes", prespecified=true, ...)       → s02 (background)
+add_analysis(type="replication", source_step_id="s02", discovery=[A..D], replication=[E..J]) → s03
+add_analysis(type="stratified", strata=[{men: RIAGENDR == 1}, {women: RIAGENDR == 2}])       → s04
+add_analysis(type="sensitivity", targets_from={step_id:"s02"}, extra_covariates=["BMXBMI","LBXCOT"]) → s05
+make_figure(step_id="s02", kind="forest")
+paper_methods()
+paper_write("results", "Of {{s02.n_tests}} exposures, {{s02.n_fdr}} were associated with ... ({{s02.top1.description}}, β = {{s02.top1.estimate|2}}, p = {{s02.top1.p|p}}); {{s03.n_replicated}} replicated ...")
+paper_render()                                  → paper/manuscript.md (+ unresolved tokens, rigor gaps)
+```
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `find_variable` | Search phenotypes/exposures by words, code or category |
+| `study_new` | Create an ExWAS (phenotype) or PheWAS (exposure) study, optional population; seeds `s01` from the atlas |
+| `study_list`, `study_open`, `study_status` | Navigate studies; status shows steps, progress, headline results, staleness |
+| `add_analysis` | Add and start a step: `scan`, `replication`, `stratified`, `sensitivity`, `dose_response`, `vibration`, `evidence` |
+| `run_step` | Re-run a step (old outputs kept in `history/`) |
+| `get_results` | Associations from a step (β, 95% CI, p, q, I², k, n) |
+| `compare_steps` | Concordance between two steps: correlation, sign agreement, hits gained/lost |
+| `study_upgrade_engine` | Re-pin the current engine after an update (old copy kept; affected steps become stale) |
+| `refresh_data` | Check data fingerprints; re-run stale steps; write `CHANGES.md` |
+| `make_figure` | Volcano, forest (optionally by stratum), concordance; PNG + PDF + a script to re-draw |
+| `paper_methods` | Generate Methods from what actually ran |
+| `paper_write`, `paper_render` | Write sections with tokens; render the manuscript with Table 1, analysis log and rigor checklist |
+| `study_note` | Record interpretations and decisions in the study journal |
+
+Prompts: `start-exwas-paper`, `start-phewas-paper`.
+
+## A study on disk
+
+```
+~/exwas-studies/exwas-lbxglu-adults-with-diabetes/
+  study.json            manifest: anchor, population, steps, runs (data fingerprints, engine sha), journal
+  engine/               pinned copy of r/*.R
+  steps/
+    s01-atlas-exwas-for-lbxglu/   params.json  analysis.R  output/  log.txt  status.json
+    s02-exwas-in-adults-with-diabetes/
+      output/meta.csv           one row per (exposure, term, model): UWLS β, SE, p, I², k, n, FDR, Bonferroni
+      output/per_unit.csv       cycle-level estimates
+      output/samples.csv        n per cycle before/after criteria
+      output/errors.csv         pairs that could not be estimated, and why
+      output/run_info.json      R and package versions, options
+      history/<run-id>/         earlier runs, for refresh diffs
+  figures/  paper/sections/*.md  paper/manuscript.md  run_all.R  CHANGES.md
+```
+
+## Install
+
+Requirements: Node ≥ 18, R ≥ 4.0 with `nhanespewas` (`devtools::install_github("chiragjp/nhanespewas")`), `survey`, `dplyr`, `purrr`, `jsonlite`, `DBI`, `RSQLite`, `ggplot2` (figures).
+
+```bash
+git clone https://github.com/chiragjp/exwas_studio && cd exwas_studio
+npm install && npm run build
+EXWAS_STUDIO_DATA_DIR=/path/to/data node dist/cli.js doctor   # shows which files were found
+```
+
+Claude Desktop / Claude Code:
+
+```json
+{
+  "mcpServers": {
+    "exwas-studio": {
+      "command": "node",
+      "args": ["/path/to/exwas_studio/dist/cli.js", "serve"],
+      "env": { "EXWAS_STUDIO_DATA_DIR": "/path/to/data" }
+    }
+  }
+}
+```
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EXWAS_STUDIO_DATA_DIR` (or `EXPOSOMEQL_DATA_DIR`) | – | Directory searched for the newest `nhanes_*.sqlite`, `pe_summary_stats_*.sqlite`, `sample_size_pe*.csv` |
+| `EXWAS_STUDIO_NHANES_DB` / `EXWAS_STUDIO_ATLAS_DB` | newest in data dir | Pin specific files |
+| `EXWAS_STUDIO_SAMPLE_SIZE_FILE` | newest in data dir, else the copy in nhanespewas | Eligible (phenotype, exposure, cycle) pairs with n |
+| `EXWAS_STUDIO_HOME` | `~/exwas-studies` | Where studies live |
+| `EXWAS_STUDIO_CORES` | min(4, cores−1) | Parallel workers per scan (fork) |
+| `NHANESPEWAS_PATH` | installed package | Use a local nhanespewas checkout (`devtools::load_all`) |
+| `RSCRIPT_PATH` | `Rscript` | |
+
+### Keeping studies current
+
+Data discovery picks the newest matching file, so dropping a new database build into the data directory *is* a data refresh. Schedule:
+
+```bash
+# crontab -e: every night at 2am
+0 2 * * * cd /path/to/exwas_studio && EXWAS_STUDIO_DATA_DIR=/path/to/data node dist/cli.js refresh --all >> ~/exwas-studies/refresh.log 2>&1
+```
+
+`exwas-studio refresh --check` lists stale steps without re-running; `--force` re-runs everything.
+
+## Design notes
+
+- **Units, not cycles.** The engine estimates within *units* and meta-analyses across them. In NHANES a unit is a survey cycle. A cohort adapter (e.g. the cardiovascular cohorts) would supply cohorts as units with their own design (weights or none); scan, meta-analysis, replication and the paper layer stay the same.
+- **UWLS with few units is conservative.** The p-value uses a t distribution with k−1 degrees of freedom (as in the atlas). A replication split into 2–3 cycles per arm has little power; prefer splits with ≥ 4 cycles per arm when possible.
+- **What the atlas seed is.** `s01` is the published estimate set for *all participants* and every model. When a study has a population restriction, recompute with `scan` and compare.
+- **Validated against the atlas.** On the real data, a recomputed fasting-glucose scan of 9 metals/cotinine reproduces all 720 cycle-level and 81 pooled atlas estimates to ~1e-15, and the full LBXGLU ExWAS (835 associations, 99 s on 14 cores) gives identical estimates for 827 of 835 associations in models 2 and 6 (r = 0.9998, all 86 and 41 FDR hits shared). The other 8 are the exposures that the atlas counts twice in one cycle (choice (2) below); with `allow_duplicate_units: true` they match too.
+- **Where the studio departs from the atlas, on purpose.** (1) Criteria/covariate variables are taken from the cycle's own table, never the 2017–2020 `P_*` files, which `get_table_names_for_varname` would pick for 2017. (2) When an exposure appears in two tables in the same cycle, only the larger is used, so a cycle is not counted twice in the meta-analysis (`allow_duplicate_units: true` restores the atlas behaviour). Confirmed as the intended default by the atlas author, 2026-12-21.
+- **Matching the atlas exactly.** Exposure type (log-transformed / ordinal / categorical) is decided per table as in `pipeline/pe_by_tables_adj.R`; continuous exposures are log-transformed (zeros → √min positive, the intended nhanespewas rule) on the merged table before rows with missing covariates are dropped; and the sample is complete cases on the covariates of all 9 models whichever models are requested (`sample_definition: "atlas"`).
+- **Engine pinning.** A study keeps the engine it was created with. After updating exwas-studio, `exwas-studio upgrade-engine --all` (or `study_upgrade_engine`) re-pins it and keeps the old copy in `engine-history/`; only steps whose statistics changed become stale. The engine declares `STUDIO_STATS_VERSION` per step family (`atlas_seed`, `scan` (incl. stratified, sensitivity, dose_response, vibration), `replication`, `evidence`); bump a family's number only when an edit can change its numbers. Each run records the version it used, so documentation or plumbing edits never trigger re-runs, and the atlas seed only goes stale when the atlas data change.
+- **Evidence atlas.** The `evidence` step reads the parquet export built by exposomeql (`npm run atlas-etl`, in `<data dir>/exposomeatlas/parquet`). NHANES codes map to `ATX-<code>`/`ATO-<code>` entities and on to literature entities through shared ontology terms; `r/evidence_entity_map.csv` holds hand mappings (e.g. cotinine → `EAX-0166`, blood lead → `EAX-0388`). Each target gets a `coverage` value so a paper cannot read a mapping gap as absence of evidence: `studies found`, `no studies of this pair` (both variables are in the literature, so the absence is informative), or `… not mapped to the atlas` / `… not studied in the atlas literature` (the atlas cannot answer; labelled `not covered`). Map rows with `relation = related` (e.g. glucose → type 2 diabetes) add literature on related outcomes; it is reported separately and never counted as papers or support (`related_outcomes: false` turns it off). It needs one of: the R `duckdb` package, the `duckdb` CLI, or Python with `duckdb`.
+
+## Tests
+
+```bash
+npm test     # unit tests + an end-to-end run on a synthetic NHANES-shaped database (needs R + nhanespewas)
+```
+
+`test/engine/make_fixture.R` builds a six-cycle synthetic database with the nhanespewas schema (planted cadmium→glucose and cotinine→BMI signals), an atlas summary database and a sample-size file. The end-to-end test creates ExWAS and PheWAS studies, runs every step type, draws figures, renders the manuscript, then drops a "new" database into the data directory and checks that refresh detects it, re-runs every step and records the changes.
+
+## License
+
+AGPL-3.0-only, as for ExposomeQL.
