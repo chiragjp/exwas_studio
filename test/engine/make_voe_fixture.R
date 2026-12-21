@@ -48,7 +48,10 @@ for (s in series) {
                     MCQ160B = 2, MCQ160C = sample(1:2, N, TRUE, prob = c(.06, .94)), MCQ160D = 2, MCQ160E = sample(1:2, N, TRUE, prob = c(.04, .96)), MCQ160F = 2,
                     MCQ220 = sample(1:2, N, TRUE, prob = c(.1, .9)), SMQ020 = sample(1:2, N, TRUE), SMQ040 = sample(1:3, N, TRUE),
                     LBXTHG = exp(rnorm(N, 0, 1)), DR1TP205 = rexp(N, 20), DR1TP226 = rexp(N, 10))
-  dbWriteTable(con, paste0("OTH_", s), oth); reg(paste0("OTH_", s), s, names(oth)[-1])
+    # like the real database, MCQ160B-F are missing from variable_names_epcf in later cycles
+  dbWriteTable(con, paste0("OTH_", s), oth); reg(paste0("OTH_", s), s, if (s %in% c("H", "I")) setdiff(names(oth)[-1], grep("^MCQ160", names(oth), value = TRUE)) else names(oth)[-1])
+  # a small second file carrying URXUCR (like the perchlorate subsample); the larger file must win
+  dbWriteTable(con, paste0("PERNT_", s), oth[1:50, c("SEQN", "URXUCR")]); reg(paste0("PERNT_", s), s, "URXUCR")
   # mortality: no PFAS effect
   pir0 <- ifelse(is.na(pir), 2.3, pir)
   lp <- 0.085 * (age - 50) - 0.25 * scale(pir0)[, 1] - 0.5 * scale(alb)[, 1] + 0.3 * (sex == 1)
