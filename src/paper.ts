@@ -192,6 +192,8 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
         return `${tag} (step ${s.id}): to examine the shape of association, continuous exposures were categorised at survey-weighted quantiles (${((pr.quantile_breaks as number[]) ?? [0, 0.25, 0.5, 0.75, 1]).join(", ")}) and compared with the lowest category.`;
       case "vibration":
         return `${tag} (step ${s.id}): vibration of effects was assessed by re-estimating associations across ${models ?? "all nine atlas adjustment models"}.`;
+      case "evidence":
+        return `${tag} (step ${s.id}): associations passing ${pr.filter ?? "fdr"} in step ${pr.source_step_id} were compared with the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com), matching NHANES variables to atlas entities by identifier or shared ontology term. For each association we counted papers and independent cohorts and the direction reported; findings were considered externally supported when non-NHANES studies (≥2 papers and ≥2 cohorts) agreed with the NHANES direction in ≥60% of records.`;
       default:
         return null;
     }

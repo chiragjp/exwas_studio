@@ -46,6 +46,7 @@ for (s in series) {
   diab <- rbinom(N, 1, .12)
   glu <- 95 + 4 * scale(log10(cd))[, 1] + 6 * diab + 0.1 * age + rnorm(N, 0, 10) + 2 * (sex == 1)
   bmi <- 27 - 1.2 * scale(log10(cot))[, 1] + 0.8 * scale(log10(pb))[, 1] + rnorm(N, 0, 5)
+  cd[sample(N, 20)] <- 0  # values at zero exercise the atlas zero replacement
   keep_lab <- sample(c(TRUE, FALSE), N, TRUE, prob = c(.85, .15))
 
   l06 <- sfx("L06", s); dbWriteTable(con, l06, tibble(SEQN = seqn, LBXBCD = cd, LBXBPB = pb, LBXCOT = cot)[keep_lab, ])

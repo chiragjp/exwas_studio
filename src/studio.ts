@@ -2,6 +2,7 @@
  * The service layer shared by the MCP server and the CLI.
  */
 import { spawn } from "child_process";
+import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import { rEnv, type StudioConfig } from "./config.js";
@@ -164,6 +165,17 @@ export class Studio {
         out.replication_alpha = p.replication_alpha ?? 0.05;
         break;
       }
+      case "evidence": {
+        const src = this.store.getStep(m, p.source_step_id);
+        if (["replication", "evidence"].includes(src.type)) throw new Error(`Evidence triangulates the hits of a scan-type step; ${src.id} is ${src.type}.`);
+        delete out.targets_from;
+        out.source_step_id = src.id;
+        out.source_step = `${src.id}-${src.slug}`;
+        out.filter = p.filter ?? "fdr";
+        if (p.source_model) out.model = p.source_model;
+        out.max_targets = p.max_targets ?? 100;
+        break;
+      }
       default:
         throw new Error(`Unknown analysis type ${type}`);
     }
@@ -173,7 +185,7 @@ export class Studio {
   async addAnalysis(m: StudyManifest, a: { type: StepType; title: string; rationale: string; prespecified: boolean; params: Record<string, any>; run: boolean }) {
     const params = this.buildParams(m, a.type, a.params);
     const step = this.store.addStep(m, { type: a.type, title: a.title, rationale: a.rationale, prespecified: a.prespecified, params });
-    if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.type === "replication" });
+    if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.type === "replication" || a.type === "evidence" });
     return { m: this.study(m.id), step };
   }
 
@@ -189,11 +201,13 @@ export class Studio {
         continue;
       }
       const reasons = changedInputs(step.type, last.data_fingerprint, now).map((k) => `${k} data changed (${last.data_fingerprint[k]?.name ?? "none"} → ${now[k]?.name ?? "none"})`);
-      if (step.type === "replication") {
+      if (step.type === "replication" || step.type === "evidence") {
         const src = this.store.getStep(m, String(step.params.source_step_id));
         const srcRun = this.store.lastRun(src, "done");
         if (srcRun && srcRun.run_id !== last.source_run_id) reasons.push(`source ${src.id} was re-run`);
       }
+      const engineNow = this.store.engineSha(m);
+      if (last.engine_sha256 && last.engine_sha256 !== engineNow) reasons.push(`engine updated (${last.engine_sha256.slice(0, 8)} → ${engineNow.slice(0, 8)})`);
       if (opts.force && !reasons.length) reasons.push("forced");
       if (!reasons.length) {
         report.push({ step: step.id, type: step.type, reasons, action: "up to date" });
@@ -235,6 +249,26 @@ export class Studio {
     const f = path.join(this.store.dir(m.id), "CHANGES.md");
     const prev = fs.existsSync(f) ? fs.readFileSync(f, "utf8").replace(/^# Changes\n+/, "") : "";
     fs.writeFileSync(f, `# Changes\n\n${lines.join("\n")}\n\n${prev}`);
+  }
+
+  /** Replace the study's pinned engine with the current one, keeping the old copy. */
+  upgradeEngine(m: StudyManifest): { changed: boolean; from: string; to: string; backup?: string } {
+    const dir = this.store.dir(m.id);
+    const from = this.store.engineSha(m);
+    const current = path.join(this.cfg.engineDir, "studio_engine.R");
+    const to = createHash("sha256").update(fs.readFileSync(current)).digest("hex");
+    const sameFiles = fs.readdirSync(this.cfg.engineDir).filter((f) => /\.(R|csv)$/.test(f)).every((f) => {
+      const pinned = path.join(dir, "engine", f);
+      return fs.existsSync(pinned) && fs.readFileSync(pinned).equals(fs.readFileSync(path.join(this.cfg.engineDir, f)));
+    });
+    if (sameFiles) return { changed: false, from, to };
+    const backup = path.join(dir, "engine-history", `${from.slice(0, 12)}-${nowIso().slice(0, 10)}`);
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.cpSync(path.join(dir, "engine"), backup, { recursive: true });
+    this.store.pinEngine(dir);
+    this.store.journal(m, "note", `Engine upgraded ${from.slice(0, 8)} → ${to.slice(0, 8)}; previous engine kept in ${path.relative(dir, backup)}. Steps run with the old engine are stale until refreshed.`);
+    this.store.save(m);
+    return { changed: true, from, to, backup };
   }
 
   // ---------------------------------------------------------------- figures

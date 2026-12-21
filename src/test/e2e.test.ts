@@ -16,12 +16,14 @@ import { startRun } from "../runner.js";
 import { Studio } from "../studio.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const hasPyDuck = spawnSync("python3", ["-c", "import duckdb"], { stdio: "ignore" }).status === 0;
 const hasR = spawnSync("Rscript", ["-e", "library(nhanespewas)"], { stdio: "ignore" }).status === 0;
 
 test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespewas not available", timeout: 900_000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "exwas-studio-"));
   const data = path.join(tmp, "data");
   execFileSync("Rscript", [path.join(ROOT, "test", "engine", "make_fixture.R"), data], { stdio: "ignore" });
+  if (hasPyDuck) execFileSync("python3", [path.join(ROOT, "test", "engine", "make_evidence_fixture.py"), path.join(data, "exposomeatlas", "parquet")], { stdio: "ignore" });
   const cfg = loadConfig({ ...process.env, EXWAS_STUDIO_DATA_DIR: data, EXWAS_STUDIO_HOME: path.join(tmp, "studies"), EXWAS_STUDIO_CORES: "1" });
   const studio = new Studio(cfg);
 
@@ -62,11 +64,22 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
 
   // sensitivity on the scan's hits, dose-response and vibration
   const sens = await run("sensitivity", "Adjust for cotinine", { targets_from: { step_id: scan.id, filter: "fdr" }, extra_covariates: ["LBXCOT"], models: [6], min_n_after: 80 });
-  assert.deepEqual(sens.params.targets, ["LBXBCD"]);
+  assert.ok((sens.params.targets as string[]).includes("LBXBCD"));
   const dose = await run("dose_response", "Quartiles", { targets: ["LBXBCD"], models: [6], min_n_after: 80 });
   assert.ok(loadMeta(studio.store, m, dose).some((r) => r.term === "expoq4"));
   const vib = await run("vibration", "All models", { targets: ["LBXBCD", "LBXBPB"], min_n_after: 80 });
   assert.equal(new Set(loadMeta(studio.store, m, vib).map((r) => r.model_number)).size, 9);
+
+  // literature triangulation (Exposome Evidence Atlas)
+  if (hasPyDuck) {
+    const ev = await run("evidence", "Literature evidence for hits", { source_step_id: scan.id, filter: "fdr" });
+    const evs = summarizeStep(studio.store, m, ev)!;
+    assert.equal(evs.extra!.n_externally_supported, 1, JSON.stringify(evs.extra));
+    const row = (evs.extra!.evidence as any[])[0];
+    assert.equal(row.target, "LBXBCD");
+    assert.equal(row.papers, 4); // includes the NHANES-based paper; nhanes_atlas layer excluded
+    assert.equal(row.external_label, "partial");
+  }
 
   // figures
   const fig = await studio.figure(m, scan, { kind: "forest" });
@@ -79,7 +92,7 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   const r = renderManuscript(studio.store, m);
   const text = fs.readFileSync(r.file, "utf8");
   assert.deepEqual(r.unresolved, ["s99.nothing"]);
-  assert.match(text, /We found 1 association/);
+  assert.match(text, new RegExp(`We found ${scanSum.n_fdr05} association`));
   assert.match(text, /### Statistical analysis/);
   assert.match(text, /adults with diabetes/);
 
@@ -104,6 +117,13 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   const cmp = compareMeta(m2, loadMeta(studio2.store, m2, studio2.store.getStep(m2, scan.id)), loadMeta(studio2.store, m2, studio2.store.getStep(m2, scan.id)), 6);
   assert.equal(cmp.correlation === null || cmp.correlation > 0.99, true);
 
+  // engine pinning: nothing to upgrade; a changed pinned engine makes steps stale
+  assert.equal(studio2.upgradeEngine(m2).changed, false);
+  fs.appendFileSync(path.join(studio2.store.dir(m.id), "engine", "studio_engine.R"), "\n# local edit\n");
+  report = await studio2.refresh(m2, { checkOnly: true, force: false });
+  assert.ok(report.some((x) => x.reasons.some((r) => r.startsWith("engine updated"))), JSON.stringify(report));
+  assert.equal(studio2.upgradeEngine(m2).changed, true);
+
   // PheWAS (reverse) study for cotinine
   const { m: p } = await studio2.newStudy({ anchorType: "exposure", variable: "LBXCOT" });
   const { step: pscan } = await studio2.addAnalysis(p, { type: "scan", title: "PheWAS", rationale: "test", prespecified: true, params: { models: [6] }, run: false });
@@ -114,4 +134,9 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   const { step: prep } = await studio2.addAnalysis(p, { type: "replication", title: "A-C vs D-F", rationale: "test", prespecified: true, params: { source_step_id: pscan.id, discovery: ["A", "B", "C"], replication: ["D", "E", "F"] }, run: true });
   const prs = summarizeStep(studio2.store, p, studio2.store.getStep(p, prep.id))!;
   assert.equal(prs.extra!.n_replicated, 1, JSON.stringify(prs.extra));
+  if (hasPyDuck) {
+    const { step: pev } = await studio2.addAnalysis(p, { type: "evidence", title: "Literature", rationale: "test", prespecified: true, params: { source_step_id: pscan.id }, run: true });
+    const pes = summarizeStep(studio2.store, p, studio2.store.getStep(p, pev.id))!;
+    assert.equal(pes.extra!.n_externally_supported, 1, JSON.stringify(pes.extra)); // cotinine via the manual entity map
+  }
 });

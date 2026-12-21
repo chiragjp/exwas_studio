@@ -8,6 +8,8 @@
  *                                       re-run steps whose data changed (cron-friendly)
  *   exwas-studio run <study> <step>     re-run one step and wait
  *   exwas-studio render <study>         re-render paper/manuscript.md
+ *   exwas-studio upgrade-engine [study|--all]
+ *                                       re-pin the current R engine (then refresh)
  *   exwas-studio doctor                 show configuration and data discovery
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -61,6 +63,11 @@ async function main() {
       const step = studio.store.getStep(m, stepId);
       await startRun(studio.store, m, step, { reason: "rerun", wait: true });
       out(studio.store.lastRun(step));
+      break;
+    }
+    case "upgrade-engine": {
+      const ids = flags.has("--all") || !args[0] ? studio.store.list().map((m) => m.id) : [args[0]];
+      for (const id of ids) out({ study: id, ...studio.upgradeEngine(studio.store.load(id)) });
       break;
     }
     case "render": {

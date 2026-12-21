@@ -163,9 +163,10 @@ export function createServer(cfg: StudioConfig): McpServer {
 - stratified: repeat a scan within strata (>= 2 {label, criteria}) and test heterogeneity between strata.
 - sensitivity: re-run with extra_covariates and/or narrower criteria, usually on targets_from an earlier step's hits.
 - dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
-- vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.`,
+- vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.
+- evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support).`,
       inputSchema: {
-        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration"]),
+        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence"]),
         title: z.string().describe("Short name, e.g. 'Full ExWAS in pregnant women'"),
         rationale: z.string().describe("Why this analysis: what question it answers or what bias it addresses"),
         prespecified: z.boolean().describe("true if planned before seeing results of this study; false if exploratory/data-driven"),
@@ -177,7 +178,10 @@ export function createServer(cfg: StudioConfig): McpServer {
         criteria: z.string().optional().describe("Extra inclusion criteria for this step (combined with the study population)"),
         extra_covariates: z.array(z.string()).optional().describe("Additional adjustment variables, e.g. ['BMXBMI','LBXCOT']"),
         strata: z.array(z.object({ label: z.string(), criteria: z.string() })).optional().describe("For stratified: e.g. [{label:'men',criteria:'RIAGENDR == 1'},{label:'women',criteria:'RIAGENDR == 2'}]"),
-        source_step_id: z.string().optional().describe("For replication: the scan to split"),
+        source_step_id: z.string().optional().describe("For replication: the scan to split. For evidence: the step whose hits to look up"),
+        filter: z.enum(["fdr", "bonferroni", "nominal", "all"]).optional().describe("For evidence: which hits of the source step (default fdr)"),
+        source_model: z.number().int().min(1).max(9).optional().describe("For evidence: model of the source step (default primary)"),
+        max_targets: z.number().int().optional().describe("For evidence: at most this many hits (default 100)"),
         discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
         replication: z.array(z.string()).optional().describe("For replication: replication cycles"),
         quantile_breaks: z.array(z.number()).optional(),
@@ -272,6 +276,19 @@ export function createServer(cfg: StudioConfig): McpServer {
     safe(async ({ check_only, force }) => {
       const m = studio.study();
       return { study: m.id, data: dataFingerprint(cfg), steps: await studio.refresh(m, { checkOnly: check_only ?? true, force: !!force }) };
+    }),
+  );
+
+  server.registerTool(
+    "study_upgrade_engine",
+    {
+      title: "Upgrade the study's engine",
+      description: "Each study pins its own copy of the R engine so results stay reproducible. After exwas-studio is updated, this replaces the pinned copy (keeping the old one in engine-history/) and journals the change; steps run with the old engine then show as stale and refresh_data re-runs them.",
+      inputSchema: {},
+    },
+    safe(() => {
+      const m = studio.study();
+      return studio.upgradeEngine(m);
     }),
   );
 

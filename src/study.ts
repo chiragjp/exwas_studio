@@ -31,7 +31,8 @@ export type StepType =
   | "stratified"
   | "sensitivity"
   | "dose_response"
-  | "vibration";
+  | "vibration"
+  | "evidence";
 
 export interface RunRecord {
   run_id: string;
@@ -207,7 +208,7 @@ export class StudyStore {
   /** Copy the engine into the study so the study is self-contained. */
   pinEngine(studyDir: string): void {
     for (const f of fs.readdirSync(this.cfg.engineDir)) {
-      if (f.endsWith(".R")) fs.copyFileSync(path.join(this.cfg.engineDir, f), path.join(studyDir, "engine", f));
+      if (f.endsWith(".R") || f.endsWith(".csv")) fs.copyFileSync(path.join(this.cfg.engineDir, f), path.join(studyDir, "engine", f));
     }
   }
 
@@ -240,7 +241,7 @@ export class StudyStore {
     } as Record<string, unknown>;
     // The study population applies to every recomputed step unless the step
     // explicitly overrides it.
-    if (s.type !== "atlas_seed" && s.type !== "replication" && full.criteria === undefined && m.population.criteria) {
+    if (!["atlas_seed", "replication", "evidence"].includes(s.type) && full.criteria === undefined && m.population.criteria) {
       full.criteria = m.population.criteria;
     }
     if (this.cfg.cores && full.cores === undefined) full.cores = this.cfg.cores;

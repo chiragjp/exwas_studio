@@ -143,6 +143,23 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       most_heterogeneous: het.slice(0, topN),
     };
   }
+  if (step.type === "evidence") {
+    const ev = store.readOutput<Record<string, any>[]>(m, step, "evidence") ?? [];
+    base.extra = {
+      n_targets: ev.length,
+      n_with_literature: ev.filter((r) => Number(r.n_records) > 0).length,
+      n_externally_supported: ev.filter((r) => r.externally_supported === true).length,
+      n_externally_contradicted: ev.filter((r) => r.externally_contradicted === true).length,
+      evidence: ev.filter((r) => Number(r.n_records) > 0).slice(0, topN).map((r) => ({
+        target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
+        description: m.anchor.type === "phenotype" ? r.exposure_desc : r.phenotype_desc,
+        nhanes_direction: r.nhanes_direction,
+        papers: r.n_papers, cohorts: r.n_cohorts, label: r.label, dominant: r.dominant,
+        external_label: r.external_label, external_dominant: r.external_dominant,
+        supported: r.externally_supported, contradicted: r.externally_contradicted,
+      })),
+    };
+  }
   if (step.type === "vibration") base.extra = { vibration: vibration(m, rows).slice(0, topN) };
   return base;
 }
@@ -187,6 +204,8 @@ export interface Comparison {
   fdr_hits_both: number;
   gained: Hit[];
   lost: Hit[];
+  only_in_a: Array<{ target: string; term: string; p_fdr: number | null }>;
+  only_in_b: Array<{ target: string; term: string; p_fdr: number | null }>;
   largest_changes: Array<{ target: string; description: string; term: string; estimate_a: number; estimate_b: number; delta: number; p_a: number; p_b: number }>;
 }
 
@@ -234,6 +253,8 @@ export function compareMeta(m: StudyManifest, a: MetaRow[], b: MetaRow[], model:
     fdr_hits_both: both.length,
     gained: hitsB.filter((r) => !isHit(A.get(key(r)))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => toHit(m, r)),
     lost: hitsA.filter((r) => !isHit(B.get(key(r)))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => toHit(m, r)),
+    only_in_a: [...A.values()].filter((r) => !B.has(key(r))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => ({ target: targetOf(m, r), term: r.term, p_fdr: r.p_fdr ?? null })),
+    only_in_b: [...B.values()].filter((r) => !A.has(key(r))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => ({ target: targetOf(m, r), term: r.term, p_fdr: r.p_fdr ?? null })),
     largest_changes: shared
       .map((k) => {
         const ra = A.get(k)!;

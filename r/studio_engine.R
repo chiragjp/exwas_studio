@@ -86,6 +86,12 @@ stanley_meta <- function(dat) {
        k = k, h.squared = mse, Q = sse, I.squared = i2)
 }
 
+# identical to nhanespewas:::log10_xform_variable
+log10_xform_variable <- function(x) {
+  if (any(x == 0, na.rm = TRUE)) x[x == 0 & !is.na(x)] <- sqrt(min(x[x > 0 & !is.na(x)]))
+  log10(x)
+}
+
 # ---------------------------------------------------------------------------
 # Inclusion criteria
 # ---------------------------------------------------------------------------
@@ -156,7 +162,7 @@ table_series <- function(con) {
     dplyr::distinct(Data.File.Name, .keep_all = TRUE)
 }
 
-nhanes_pairs <- function(con, anchor_type, anchor, targets = NULL, series = NULL, min_n = 500) {
+nhanes_pairs <- function(con, anchor_type, anchor, targets = NULL, series = NULL, min_n = 500, allow_duplicate_units = FALSE) {
   ss <- utils::read.csv(sample_size_file(), stringsAsFactors = FALSE)
   if (anchor_type == "phenotype") {
     ss <- ss[ss$pvarname == anchor, , drop = FALSE]
@@ -172,7 +178,27 @@ nhanes_pairs <- function(con, anchor_type, anchor, targets = NULL, series = NULL
   # The atlas requires n >= 500 within the unit (pre-criteria). With inclusion
   # criteria the realised n is re-checked after filtering (see min_n_after).
   ss <- ss[ss$n >= min_n, , drop = FALSE]
-  tibble::as_tibble(ss)
+  ss <- tibble::as_tibble(ss)
+  if (!isTRUE(allow_duplicate_units)) {
+    # Some exposures sit in two tables in the same cycle (e.g. URX1NP in 2013).
+    # Treating both as separate units double-counts the cycle in the
+    # meta-analysis (the atlas does this); keep the larger table.
+    ss <- ss |> dplyr::group_by(pvarname, evarname, series) |> dplyr::slice_max(n, n = 1, with_ties = FALSE) |> dplyr::ungroup()
+  }
+  ss
+}
+
+# Exposure type for one table, exactly as pipeline/pe_by_tables_adj.R does it
+# (levels looked up per table, not pooled across cycles).
+e_type_for_table <- function(con, varname, e_table) {
+  elvl <- dplyr::tbl(con, "e_variable_levels") |> dplyr::filter(Data.File.Name == !!e_table, Variable.Name == !!varname) |>
+    dplyr::collect() |> dplyr::filter(!is.na(values)) |> dplyr::pull(values)
+  if (grepl("CNT$", varname)) return(list(vartype = "continuous-rank", varlevels = elvl))
+  if (grepl("^PAQ", varname)) return(list(vartype = "continuous", varlevels = NULL))
+  if (length(elvl) == 1) return(list(vartype = "continuous", varlevels = NULL))
+  if (any(elvl < 1 & elvl > 0) | any(round(elvl) != elvl)) return(list(vartype = "continuous-rank", varlevels = sort(elvl)))
+  if (all(round(elvl) == elvl)) return(list(vartype = "categorical", varlevels = sort(elvl)))
+  list(vartype = "continuous", varlevels = NULL)
 }
 
 adjustment_for <- function(evarname, pvarname, scenarios, extra_covariates, merged_tab) {
@@ -253,10 +279,18 @@ run_unit_group <- function(con, rows, p_table, e_table, unit, opts) {
   errs <- vector("list", nrow(rows))
   for (ii in seq_len(nrow(rows))) {
     rw <- rows[ii, ]
-    e_levels <- tryCatch(nhanespewas::check_e_data_type(rw$evarname, con), error = function(e) list(vartype = "continuous", varlevels = NULL))
+    e_levels <- tryCatch(e_type_for_table(con, rw$evarname, e_table), error = function(e) list(vartype = "continuous", varlevels = NULL))
     adj <- adjustment_for(rw$evarname, rw$pvarname, opts$scenarios, opts$extra_covariates, m_table$merged_tab)
     scen_run <- unique(adj$scenario)
     m_row <- m_table
+    pre_logged <- FALSE
+    if (e_levels$vartype == "continuous" && !isTRUE(opts$quantile)) {
+      # The atlas log-transforms (zeros -> sqrt of the smallest positive value)
+      # on the merged table before any row is dropped; do the same so the
+      # zero replacement does not depend on the covariate filter below.
+      m_row$merged_tab[[rw$evarname]] <- log10_xform_variable(m_row$merged_tab[[rw$evarname]])
+      pre_logged <- TRUE
+    }
     if (identical(opts$sample_definition, "atlas")) {
       # The atlas fits all 9 models on one sample: complete cases for the
       # covariates of every scenario. Keep that sample whichever models are
@@ -270,7 +304,7 @@ run_unit_group <- function(con, rows, p_table, e_table, unit, opts) {
       if (isTRUE(opts$quantile)) {
         args <- c(args, list(logxform_e = FALSE, scale_e = FALSE, quantile_expo = opts$quantile_breaks, exposure_levels = NULL))
       } else {
-        args <- c(args, list(logxform_e = TRUE, scale_e = TRUE, quantile_expo = NULL, exposure_levels = NULL))
+        args <- c(args, list(logxform_e = !pre_logged, scale_e = TRUE, quantile_expo = NULL, exposure_levels = NULL))
       }
     } else if (e_levels$vartype == "categorical") {
       args <- c(args, list(logxform_e = FALSE, scale_e = FALSE, quantile_expo = NULL, exposure_levels = e_levels$varlevels))
@@ -451,7 +485,7 @@ studio_scan <- function(params, out_dir, nhanes_db) {
   con <- con_factory(); on.exit(DBI::dbDisconnect(con), add = TRUE)
   targets <- if (length(params$targets)) unlist(params$targets) else NULL
   series <- if (length(params$series)) unlist(params$series) else NULL
-  pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, targets, series, opts$min_n)
+  pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, targets, series, opts$min_n, isTRUE(params$allow_duplicate_units))
   if (nrow(pairs) == 0) stop("no eligible (phenotype, exposure, series) pairs for this scan")
   target_col <- if (params$anchor_type == "phenotype") "evarname" else "pvarname"
   no_pairs <- setdiff(targets, pairs[[target_col]])
@@ -544,10 +578,130 @@ studio_replication <- function(params, out_dir, source_dir, nhanes_db) {
   invisible(j)
 }
 
+# ---------------------------------------------------------------------------
+# Evidence: triangulate hits against the literature layer of the Exposome
+# Evidence Atlas (evidence.exposomeatlas.com; FAIR export, CC BY 4.0) as
+# built by exposomeql's scripts/exposomeatlas-etl.ts into parquet files.
+# ---------------------------------------------------------------------------
+# NHANES codes map to atlas entities as ATX-<code> (exposures) and ATO-<code>
+# (phenotypes); literature entities (EAX-/EAO-) are reached through the
+# ontology CURIE they share, or through r/evidence_entity_map.csv.
+
+evidence_query <- function(sql, out_csv) {
+  if (requireNamespace("duckdb", quietly = TRUE)) {
+    con <- DBI::dbConnect(duckdb::duckdb())
+    on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+    return(tibble::as_tibble(DBI::dbGetQuery(con, sql)))
+  }
+  sql_file <- tempfile(fileext = ".sql")
+  writeLines(sprintf("COPY (%s) TO '%s' (HEADER, DELIMITER ',');", sql, out_csv), sql_file)
+  cli <- Sys.getenv("EXWAS_STUDIO_DUCKDB", Sys.which("duckdb"))
+  home_cli <- path.expand("~/.duckdb/cli/latest/duckdb")
+  if (!nzchar(cli) && file.exists(home_cli)) cli <- home_cli
+  if (nzchar(cli)) {
+    status <- system2(cli, c(":memory:", "-f", sql_file), stdout = TRUE, stderr = TRUE)
+  } else {
+    py <- Sys.getenv("PYTHON_PATH", "python3")
+    status <- system2(py, c("-c", shQuote(sprintf("import duckdb; duckdb.connect().execute(open(%s).read())", deparse(sql_file)))), stdout = TRUE, stderr = TRUE)
+  }
+  if (!file.exists(out_csv)) stop("evidence query failed (need the R duckdb package, the duckdb CLI, or python3 with duckdb): ", paste(status, collapse = " "))
+  tibble::as_tibble(utils::read.csv(out_csv, stringsAsFactors = FALSE))
+}
+
+replication_label <- function(n_cohorts, n_papers, agreement) {
+  dplyr::case_when(
+    n_cohorts < 1 ~ "no identifiable cohort",
+    n_cohorts < 2 ~ "single cohort",
+    n_papers < 2 ~ "single study",
+    agreement >= 0.8 ~ "strong",
+    agreement >= 0.6 ~ "partial",
+    TRUE ~ "mixed")
+}
+
+summarise_evidence <- function(rec) {
+  rec |> dplyr::group_by(pair_id) |> dplyr::summarise(
+    n_records = dplyr::n(),
+    n_papers = dplyr::n_distinct(paper_id),
+    n_cohorts = dplyr::n_distinct(cohort[cohort_kind == "cohort" & !is.na(cohort)]),
+    n_positive = sum(direction == "positive", na.rm = TRUE),
+    n_negative = sum(direction == "negative", na.rm = TRUE),
+    n_null = sum(!direction %in% c("positive", "negative")),
+    n_passed_fdr = sum(as.logical(passed_fdr), na.rm = TRUE),
+    metrics = paste(sort(unique(metric)), collapse = ";"),
+    .groups = "drop") |>
+    dplyr::mutate(
+      dominant = dplyr::case_when(n_positive >= n_negative & n_positive >= n_null ~ "positive",
+                                  n_negative >= n_null ~ "negative", TRUE ~ "null"),
+      agreement = pmax(n_positive, n_negative, n_null) / n_records,
+      label = replication_label(n_cohorts, n_papers, agreement))
+}
+
+studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
+  pq <- Sys.getenv("EXWAS_STUDIO_EVIDENCE_DIR")
+  ent_file <- file.path(pq, "atlas_entities.parquet"); ass_file <- file.path(pq, "atlas_associations.parquet")
+  if (!file.exists(ass_file)) stop("Evidence atlas parquet not found in ", pq, ". Build it with exposomeql's `npm run atlas-etl` or set EXWAS_STUDIO_EVIDENCE_DIR.")
+  meta <- tibble::as_tibble(jsonlite::read_json(file.path(source_dir, "output", "meta.json"), simplifyVector = TRUE))
+  model <- if (is.null(params$model)) 6 else params$model
+  thr <- if (is.null(params$filter)) "fdr" else params$filter
+  hits <- meta |> dplyr::filter(model_number == model)
+  hits <- switch(thr, fdr = dplyr::filter(hits, p_fdr < 0.05), bonferroni = dplyr::filter(hits, p_bonferroni < 0.05),
+                 nominal = dplyr::filter(hits, p_value < 0.05), hits)
+  if (length(params$targets)) hits <- hits |> dplyr::filter((if (params$anchor_type == "phenotype") exposure else phenotype) %in% unlist(params$targets))
+  hits <- hits |> dplyr::arrange(p_value) |> dplyr::distinct(phenotype, exposure, .keep_all = TRUE) |> utils::head(if (is.null(params$max_targets)) 100 else params$max_targets)
+  if (nrow(hits) == 0) stop("no associations from the source step pass the filter (", thr, ", model ", model, ")")
+
+  pairs <- hits |> dplyr::transmute(pair_id = dplyr::row_number(), ex_code = exposure, ph_code = phenotype)
+  pairs_csv <- file.path(out_dir, "pairs.csv"); utils::write.csv(pairs, pairs_csv, row.names = FALSE)
+  map_csv <- file.path(getOption("exwas_studio.engine_dir", "."), "evidence_entity_map.csv")
+  if (!file.exists(map_csv)) { map_csv <- file.path(out_dir, "entity_map.csv"); utils::write.csv(tibble(nhanes_code = "", entity_id = ""), map_csv, row.names = FALSE) }
+  q <- function(x) gsub("'", "''", normalizePath(x, mustWork = FALSE))
+  sql <- sprintf("
+    WITH pairs AS (SELECT * FROM read_csv_auto('%1$s', all_varchar = true)),
+         emap AS (SELECT * FROM read_csv_auto('%2$s', all_varchar = true)),
+         ent AS (SELECT entity_id, ontology_curie FROM read_parquet('%3$s')),
+         exids AS (
+           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie FROM pairs p JOIN ent e ON e.entity_id = 'ATX-' || p.ex_code
+           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie FROM pairs p JOIN emap m ON m.nhanes_code = p.ex_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
+         phids AS (
+           SELECT p.pair_id, e.entity_id, e.ontology_curie AS curie FROM pairs p JOIN ent e ON e.entity_id = 'ATO-' || p.ph_code
+           UNION SELECT p.pair_id, m.entity_id, e.ontology_curie FROM pairs p JOIN emap m ON m.nhanes_code = p.ph_code LEFT JOIN ent e ON e.entity_id = m.entity_id),
+         a AS (SELECT * FROM read_parquet('%4$s') WHERE evidence_source = 'literature')
+    SELECT DISTINCT CAST(x.pair_id AS INTEGER) AS pair_id, a.assoc_id, a.exposure_id, a.exposure, a.phenotype_id, a.phenotype,
+           a.metric, a.estimate, a.ci_lower, a.ci_upper, a.direction, a.passed_fdr, a.paper_id, a.citation, a.doi, a.year,
+           a.cohort, a.cohort_kind, a.nhanes_based
+    FROM a
+    JOIN exids x ON (a.exposure_id = x.entity_id OR (x.curie IS NOT NULL AND a.exposure_curie = x.curie))
+    JOIN phids y ON y.pair_id = x.pair_id AND (a.phenotype_id = y.entity_id OR (y.curie IS NOT NULL AND a.phenotype_curie = y.curie))
+    ORDER BY pair_id, year", q(pairs_csv), q(map_csv), q(ent_file), q(ass_file))
+  writeLines(sql, file.path(out_dir, "evidence_query.sql"))
+  rec <- evidence_query(sql, file.path(out_dir, "records_raw.csv"))
+  rec$nhanes_based <- as.logical(rec$nhanes_based)
+
+  all_ev <- summarise_evidence(rec)
+  ext_ev <- summarise_evidence(rec |> dplyr::filter(!nhanes_based))
+  names(ext_ev)[-1] <- paste0("external_", names(ext_ev)[-1])
+  out <- hits |>
+    dplyr::mutate(pair_id = dplyr::row_number(), nhanes_direction = ifelse(estimate > 0, "positive", "negative")) |>
+    dplyr::left_join(all_ev, by = "pair_id") |> dplyr::left_join(ext_ev, by = "pair_id") |>
+    dplyr::mutate(
+      n_records = dplyr::coalesce(n_records, 0L),
+      external_label = dplyr::coalesce(external_label, "no literature"),
+      label = dplyr::coalesce(label, "no literature"),
+      externally_supported = !is.na(external_dominant) & external_dominant == nhanes_direction & external_label %in% c("strong", "partial"),
+      externally_contradicted = !is.na(external_dominant) & external_dominant != nhanes_direction & external_dominant != "null" & external_label %in% c("strong", "partial"))
+  write_table(out, out_dir, "evidence")
+  write_table(rec, out_dir, "evidence_records")
+  write_table(hits, out_dir, "meta")
+  write_run_info(out_dir, params, list(source_step = basename(source_dir), evidence_dir = basename(pq),
+                                       n_targets = nrow(hits), n_with_literature = sum(out$n_records > 0)))
+  invisible(out)
+}
+
 # Entry point used by every analysis.R
 studio_run_step <- function(step_dir) {
   params <- jsonlite::read_json(file.path(step_dir, "params.json"), simplifyVector = FALSE)
   out_dir <- file.path(step_dir, "output")
+  options(exwas_studio.engine_dir = normalizePath(file.path(step_dir, "..", "..", "engine"), mustWork = FALSE))
   dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   nhanes_db <- Sys.getenv("EXWAS_STUDIO_NHANES_DB")
   atlas_db <- Sys.getenv("EXWAS_STUDIO_ATLAS_DB")
@@ -557,6 +711,8 @@ studio_run_step <- function(step_dir) {
     studio_atlas_seed(params, out_dir, atlas_db, nhanes_db)
   } else if (type %in% c("scan", "stratified", "vibration", "dose_response", "sensitivity")) {
     studio_scan(params, out_dir, nhanes_db)
+  } else if (type == "evidence") {
+    studio_evidence(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
   } else if (type == "replication") {
     studio_replication(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
   } else {

@@ -23,6 +23,7 @@ export interface DataFingerprint {
   nhanes: FileFingerprint | null;
   atlas: FileFingerprint | null;
   sample_size: FileFingerprint | null;
+  evidence?: FileFingerprint | null;
 }
 
 const CHUNK = 4 * 1024 * 1024;
@@ -59,6 +60,7 @@ export function dataFingerprint(cfg: StudioConfig): DataFingerprint {
     nhanes: fingerprintFile(cfg.nhanesDb),
     atlas: fingerprintFile(cfg.atlasDb),
     sample_size: fingerprintFile(cfg.sampleSizeFile),
+    evidence: fingerprintFile(cfg.evidenceDir ? path.join(cfg.evidenceDir, "atlas_associations.parquet") : null),
   };
 }
 
@@ -71,7 +73,8 @@ export function sameFile(a: FileFingerprint | null | undefined, b: FileFingerpri
 /** Which inputs a step type depends on. */
 export function inputsFor(stepType: string): Array<keyof DataFingerprint> {
   if (stepType === "atlas_seed") return ["atlas", "nhanes"];
-  if (stepType === "replication") return ["nhanes"]; // plus its source step's run
+  if (stepType === "replication") return []; // depends on its source step's run
+  if (stepType === "evidence") return ["evidence"]; // plus its source step's run
   return ["nhanes", "sample_size"];
 }
 

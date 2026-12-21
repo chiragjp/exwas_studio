@@ -9,10 +9,11 @@ read_meta <- function(dir) {
   if (length(m) == 0) stop("no results in ", dir)
   tibble::as_tibble(m)
 }
+shorten <- function(x, n = 45) ifelse(nchar(x) > n, paste0(substr(x, 1, n - 1), "…"), x)
 label_of <- function(d) {
   code <- if (spec$anchor_type == "phenotype") d$exposure else d$phenotype
   desc <- if (spec$anchor_type == "phenotype") d$exposure_desc else d$phenotype_desc
-  lab <- ifelse(is.na(desc) | desc == "", code, paste0(desc, " (", code, ")"))
+  lab <- ifelse(is.na(desc) | desc == "", code, paste0(shorten(desc), " (", code, ")"))
   ifelse(d$term == "expo", lab, paste0(lab, " [", d$term, "]"))
 }
 theme_studio <- theme_minimal(base_size = 10) + theme(panel.grid.minor = element_blank(), plot.title.position = "plot")
@@ -27,7 +28,10 @@ if (spec$kind == "volcano") {
   p <- ggplot(meta, aes(estimate, -log10(p_value), colour = sig)) +
     geom_point(size = 1.4, alpha = .8) +
     geom_hline(yintercept = -log10(0.05), linetype = 3, colour = "grey50") +
-    geom_text(data = top, aes(label = label), size = 2.4, vjust = -0.6, check_overlap = TRUE, show.legend = FALSE) +
+    (if (requireNamespace("ggrepel", quietly = TRUE))
+       ggrepel::geom_text_repel(data = top, aes(label = label), size = 2.3, max.overlaps = Inf, min.segment.length = 0, show.legend = FALSE)
+     else geom_text(data = top, aes(label = label), size = 2.3, vjust = -0.6, check_overlap = TRUE, show.legend = FALSE)) +
+    scale_x_continuous(expand = expansion(mult = 0.25)) +
     scale_colour_manual(values = fdr_cols, name = NULL) +
     labs(x = "Association (SD of phenotype per SD of exposure)", y = expression(-log[10](p)), title = spec$title) + theme_studio
 } else if (spec$kind == "forest") {
