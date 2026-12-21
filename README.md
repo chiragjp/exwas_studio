@@ -13,6 +13,21 @@
 - **Auto-refresh.** Every run records a fingerprint of the data it read. When a new NHANES or atlas build appears, `exwas-studio refresh --all` re-runs stale steps in order, keeps the old outputs in `history/`, writes what changed to `CHANGES.md`, and re-renders the manuscript.
 - **A living manuscript.** Methods are generated from the manifest and run records. Prose uses tokens (`{{s02.n_fdr}}`, `{{s02.hit.LBXBCD.estimate|3}}`, `{{s03.replication_rate|pct}}`) instead of typed numbers, so the paper updates when the data does. A rigor checklist (whole-scan context, FDR, all cycles, replication, robustness, pre-registration labels) is appended to every render: the built-in answer to the formulaic single-factor NHANES papers described by [Suchak et al., PLoS Biol 2025](https://doi.org/10.1371/journal.pbio.3003152).
 
+## Mortality vibration of effects (specification curves)
+
+`r/studio_voe_survival.R` asks how much an exposure → all-cause mortality hazard ratio (NHANES linked to the National Death Index) moves across defensible analytic choices, and which choices move it:
+
+- **Specification space:** every subset of 12 adjustment blocks (sex, race/ethnicity, income, education, smoking, BMI, kidney function [eGFR, urine ACR], albumin, cholesterol, self-rated health, prevalent disease [CVD, cancer, diabetes], fish intake [blood mercury, EPA+DHA]) × lag (0 or 2 years excluded) × time scale (time on study or attained age) = 16,384 Cox models per exposure, all on the same complete-case sample. Age and survey cycle are always adjusted.
+- **Explanations:** the average shift in log HR when each block is added (`block_effects.csv`), strata (sex, women under/over 50, age, income, never smokers, healthy participants), causes of death (CVD, cancer, other), 5-year lag, exposure × modifier interactions, what the exposure tracks (`correlates.csv`), and quartile HRs.
+- PFOA and PFOS are harmonised across the 2013+ split into linear and branched isomers, so they cover 2003-2016.
+
+```
+Rscript r/voe_survival_cli.R --db $EXWAS_STUDIO_NHANES_DB --out voe_pfas --cores 8
+Rscript r/voe_survival_cli.R --db ... --exposures LBXBCD,LBXTHG --quick   # 64 covariate sets, lag 0
+```
+
+Test fixture with a known answer (PFAS have no effect; confounded by income and albumin): `Rscript test/engine/make_voe_fixture.R /tmp/fx.sqlite`.
+
 ## A session
 
 ```
