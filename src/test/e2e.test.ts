@@ -49,6 +49,7 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   assert.equal(scanSum.top[0].target, "LBXBCD");
   const samples = JSON.parse(fs.readFileSync(path.join(studio.store.outputDir(m, scan), "samples.json"), "utf8"));
   assert.ok(samples.every((s: any) => s.n_after_criteria < s.n_merged / 4), "criteria should restrict the sample");
+  assert.ok(samples.filter((s: any) => s.unit === "F").every((s: any) => s.n_after_criteria > 50), "cycle F must use DIQ_F, not the P_DIQ decoy");
 
   // replication by cycle
   const rep = await run("replication", "Discovery A-C, replication D-F", { source_step_id: scan.id, discovery: ["A", "B", "C"], replication: ["D", "E", "F"] });

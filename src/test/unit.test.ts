@@ -44,6 +44,10 @@ test("comparison finds gained and lost hits", () => {
   assert.deepEqual(c.lost.map((h) => h.target), ["B"]);
   assert.equal(c.n_shared, 3);
   assert.equal(c.largest_changes[0].target, "C");
+  // a hit that was never tested on the other side is not "lost"
+  const c2 = compareMeta(m, [...a, row("Z", 0.5, 1e-9)], b, 6);
+  assert.deepEqual(c2.lost.map((h) => h.target), ["B"]);
+  assert.match(c2.note!, /different numbers/);
 });
 
 test("vibration flags sign flips", () => {

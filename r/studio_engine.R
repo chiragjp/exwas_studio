@@ -102,19 +102,37 @@ criteria_variables <- function(criteria) {
 }
 
 # Add columns `vars` to a merged unit table by looking each one up in its own
-# NHANES table for the same series (joined on SEQN). Returns NULL if a variable
-# was not collected in that series.
+# NHANES table for the same cycle (joined on SEQN).
+#
+# nhanespewas::get_table_names_for_varname() picks the largest table for a
+# Begin.Year, which for 2017 returns the 2017-March 2020 "pre-pandemic" P_*
+# files: different participant IDs and text-coded answers. Here the table is
+# chosen by the cycle's own naming (no suffix for 1999, _B.._J otherwise),
+# never P_*, and must share participants with the unit table.
+# Returns list(tab = merged table, error = NULL) or list(tab = NULL, error = msg).
 attach_variables <- function(con, merged_tab, series, vars) {
   missing <- setdiff(vars, colnames(merged_tab))
+  year <- SERIES_YEARS[[series]]
   for (v in missing) {
-    tabs <- tryCatch(nhanespewas::get_table_names_for_varname(con, v, series), error = function(e) NULL)
-    if (is.null(tabs) || nrow(tabs) == 0) return(NULL)
-    tab_name <- tabs$Data.File.Name[1]
-    vals <- dplyr::tbl(con, tab_name) |> dplyr::select(SEQN, dplyr::all_of(v)) |> dplyr::collect()
-    vals <- vals[!duplicated(vals$SEQN), , drop = FALSE]
-    merged_tab <- merged_tab |> dplyr::left_join(vals, by = "SEQN")
+    cands <- dplyr::tbl(con, "variable_names_epcf") |> dplyr::filter(Variable.Name == !!v, Begin.Year == !!year) |>
+      dplyr::distinct(Data.File.Name) |> dplyr::collect() |> dplyr::pull(Data.File.Name)
+    cands <- cands[!grepl("^P_", cands) & cands %in% DBI::dbListTables(con)]
+    if (!length(cands)) return(list(tab = NULL, error = sprintf("%s not collected in cycle %s", v, series)))
+    own <- if (series == "A") !grepl("_[A-Z]$", cands) else grepl(paste0("_", series, "$"), cands)
+    cands <- c(cands[own], cands[!own])
+    best <- NULL; best_overlap <- 0
+    for (tab_name in cands) {
+      vals <- dplyr::tbl(con, tab_name) |> dplyr::select(SEQN, dplyr::all_of(v)) |> dplyr::collect()
+      vals <- vals[!duplicated(vals$SEQN) & !is.na(vals[[v]]), , drop = FALSE]
+      overlap <- sum(merged_tab$SEQN %in% vals$SEQN)
+      if (overlap > best_overlap) { best <- vals; best_overlap <- overlap }
+      if (overlap > 0 && tab_name == cands[1]) break
+    }
+    if (is.null(best)) return(list(tab = NULL, error = sprintf("%s: no participants in common with the unit table in cycle %s (tables tried: %s)", v, series, paste(cands, collapse = ", "))))
+    if (!is.numeric(best[[v]])) return(list(tab = NULL, error = sprintf("%s is not numeric in cycle %s", v, series)))
+    merged_tab <- merged_tab |> dplyr::left_join(best, by = "SEQN")
   }
-  merged_tab
+  list(tab = merged_tab, error = NULL)
 }
 
 apply_criteria <- function(merged_tab, criteria) {
@@ -209,24 +227,23 @@ run_unit_group <- function(con, rows, p_table, e_table, unit, opts) {
   out <- list(results = tibble(), errors = tibble(), samples = tibble())
   m_table <- tryCatch(
     nhanespewas::get_expo_pheno_tables(con, p_table, e_table) |> nhanespewas::figure_out_weight(),
-    error = function(e) { out$errors <<- tibble(unit = unit, phenotype = NA, exposure = NA, stage = "tables", message = conditionMessage(e)); NULL })
+    error = function(e) { out$errors <<- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "tables", message = conditionMessage(e)); NULL })
   if (is.null(m_table)) return(out)
 
   need <- unique(c(criteria_variables(opts$criteria), opts$extra_covariates))
   if (length(need)) {
     mt <- attach_variables(con, m_table$merged_tab, unit, need)
-    if (is.null(mt)) {
-      out$errors <- tibble(unit = unit, phenotype = NA, exposure = NA, stage = "criteria",
-                           message = sprintf("criteria/covariate variable(s) %s not collected in series %s", paste(need, collapse = ","), unit))
+    if (is.null(mt$tab)) {
+      out$errors <- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "criteria", message = mt$error)
       return(out)
     }
-    m_table$merged_tab <- mt
+    m_table$merged_tab <- mt$tab
   }
   n_before <- nrow(m_table$merged_tab)
   m_table$merged_tab <- apply_criteria(m_table$merged_tab, opts$criteria)
   out$samples <- tibble(unit = unit, p_table = p_table, e_table = e_table, n_merged = n_before, n_after_criteria = nrow(m_table$merged_tab))
   if (nrow(m_table$merged_tab) < opts$min_n_after) {
-    out$errors <- tibble(unit = unit, phenotype = NA, exposure = NA, stage = "sample_size",
+    out$errors <- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "sample_size",
                          message = sprintf("only %d participants after criteria (< %d)", nrow(m_table$merged_tab), opts$min_n_after))
     return(out)
   }
@@ -239,7 +256,16 @@ run_unit_group <- function(con, rows, p_table, e_table, unit, opts) {
     e_levels <- tryCatch(nhanespewas::check_e_data_type(rw$evarname, con), error = function(e) list(vartype = "continuous", varlevels = NULL))
     adj <- adjustment_for(rw$evarname, rw$pvarname, opts$scenarios, opts$extra_covariates, m_table$merged_tab)
     scen_run <- unique(adj$scenario)
-    args <- list(m_table, rw$pvarname, rw$evarname, adj, logxform_p = FALSE, scale_p = TRUE)
+    m_row <- m_table
+    if (identical(opts$sample_definition, "atlas")) {
+      # The atlas fits all 9 models on one sample: complete cases for the
+      # covariates of every scenario. Keep that sample whichever models are
+      # requested, so estimates match the atlas.
+      all_adj <- nhanespewas::adjustment_scenario_for_variable(rw$evarname, rw$pvarname)
+      need_vars <- intersect(setdiff(unique(c(all_adj$variables, opts$extra_covariates)), NA), colnames(m_row$merged_tab))
+      m_row$merged_tab <- m_row$merged_tab[stats::complete.cases(m_row$merged_tab[, need_vars, drop = FALSE]), , drop = FALSE]
+    }
+    args <- list(m_row, rw$pvarname, rw$evarname, adj, logxform_p = FALSE, scale_p = TRUE)
     if (e_levels$vartype == "continuous") {
       if (isTRUE(opts$quantile)) {
         args <- c(args, list(logxform_e = FALSE, scale_e = FALSE, quantile_expo = opts$quantile_breaks, exposure_levels = NULL))
@@ -370,6 +396,7 @@ default_opts <- function(p) {
     quantile_breaks = if (length(p$quantile_breaks)) unlist(p$quantile_breaks) else c(0, .25, .5, .75, 1),
     min_n = if (is.null(p$min_n)) 500 else p$min_n,
     min_n_after = if (is.null(p$min_n_after)) 200 else p$min_n_after,
+    sample_definition = if (is.null(p$sample_definition)) "atlas" else p$sample_definition,
     cores = if (is.null(p$cores)) max(1, min(4, parallel::detectCores() - 1)) else p$cores
   )
 }
@@ -426,6 +453,9 @@ studio_scan <- function(params, out_dir, nhanes_db) {
   series <- if (length(params$series)) unlist(params$series) else NULL
   pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, targets, series, opts$min_n)
   if (nrow(pairs) == 0) stop("no eligible (phenotype, exposure, series) pairs for this scan")
+  target_col <- if (params$anchor_type == "phenotype") "evarname" else "pvarname"
+  no_pairs <- setdiff(targets, pairs[[target_col]])
+  if (length(no_pairs)) studio_log("targets with no eligible pair (n >= ", opts$min_n, " in a cycle): ", paste(no_pairs, collapse = ", "))
 
   strata <- params$strata
   if (length(strata)) {
@@ -444,12 +474,18 @@ studio_scan <- function(params, out_dir, nhanes_db) {
     errors <- dplyr::bind_rows(purrr::map(all, "errors"))
     samples <- dplyr::bind_rows(purrr::map(all, "samples"))
     meta <- meta_analyze(per_unit, by = "stratum") |> add_multiple_testing(by = "stratum")
-    het <- stratum_heterogeneity(meta)
+    het <- studio_stratum_heterogeneity(meta)
     write_table(annotate(con, het), out_dir, "heterogeneity")
   } else {
     r <- scan_units(con_factory, pairs, opts)
     per_unit <- r$per_unit; errors <- r$errors; samples <- r$samples
     meta <- meta_analyze(per_unit) |> add_multiple_testing()
+  }
+  if (length(no_pairs)) {
+    errors <- dplyr::bind_rows(errors, tibble(unit = NA_character_,
+      phenotype = if (params$anchor_type == "phenotype") params$anchor else no_pairs,
+      exposure = if (params$anchor_type == "phenotype") no_pairs else params$anchor,
+      stage = "eligibility", message = sprintf("no cycle with n >= %d for this pair in the sample-size file", opts$min_n)))
   }
   write_table(per_unit, out_dir, "per_unit")
   write_table(errors, out_dir, "errors")
@@ -459,12 +495,13 @@ studio_scan <- function(params, out_dir, nhanes_db) {
     stop(sprintf("no estimates produced (%d errors). First errors: %s", nrow(errors), msgs))
   }
   write_table(annotate(con, meta), out_dir, "meta")
-  write_run_info(out_dir, params, list(n_pairs = nrow(pairs), nhanes_db = basename(nhanes_db),
+  missing_targets <- if (length(targets)) setdiff(targets, if (params$anchor_type == "phenotype") meta$exposure else meta$phenotype) else character()
+  write_run_info(out_dir, params, list(n_pairs = nrow(pairs), targets_without_estimates = missing_targets, nhanes_db = basename(nhanes_db),
                                        sample_size_file = basename(sample_size_file()), opts = opts))
   invisible(meta)
 }
 
-stratum_heterogeneity <- function(meta) {
+studio_stratum_heterogeneity <- function(meta) {
   if (nrow(meta) == 0) return(tibble())
   meta |> dplyr::group_by(phenotype, exposure, term, model_number, scenario) |>
     dplyr::filter(dplyr::n() >= 2) |>

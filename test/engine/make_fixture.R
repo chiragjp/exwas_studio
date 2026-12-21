@@ -64,6 +64,12 @@ for (s in series) {
   add_vars(bmx, s, "BMXBMI", "Body Mass Index (kg/m**2)")
   diq <- sfx("DIQ", s); dbWriteTable(con, diq, tibble(SEQN = seqn, DIQ010 = ifelse(diab == 1, 1, 2)))
   add_vars(diq, s, "DIQ010", "Doctor told you have diabetes")
+  if (s == "F") {
+    # Mimic the 2017-2020 "pre-pandemic" P_* files: same Begin.Year, more rows,
+    # different participants and text-coded answers. Must never be used.
+    dbWriteTable(con, "P_DIQ", tibble(SEQN = 900000 + seq_len(3 * N), DIQ010 = sample(c("Yes", "No"), 3 * N, TRUE)))
+    add_vars("P_DIQ", s, "DIQ010", "Doctor told you have diabetes")
+  }
   for (t in c(l06, ph, smq, lab, bmx, diq)) table_names[[length(table_names) + 1]] <- tibble(Data.File.Name = t, series = s, component = sub("_[A-Z]$", "", t), Begin.Year = years[[s]])
 }
 dbWriteTable(con, "table_names_epcf", bind_rows(table_names))

@@ -176,6 +176,7 @@ export function vibration(m: StudyManifest, rows: MetaRow[]) {
 }
 
 export interface Comparison {
+  note?: string;
   n_a: number;
   n_b: number;
   n_shared: number;
@@ -212,10 +213,17 @@ export function compareMeta(m: StudyManifest, a: MetaRow[], b: MetaRow[], model:
   const ea = shared.map((k) => A.get(k)!.estimate);
   const eb = shared.map((k) => B.get(k)!.estimate);
   const isHit = (r?: MetaRow) => !!r && (r.p_fdr ?? 1) < fdr;
-  const hitsA = [...A.values()].filter(isHit);
-  const hitsB = [...B.values()].filter(isHit);
+  // Gained/lost only make sense for associations tested in both: a target
+  // absent from one side was not tested there, not "lost".
+  const sharedSet = new Set(shared);
+  const hitsA = [...A.values()].filter((r) => sharedSet.has(key(r)) && isHit(r));
+  const hitsB = [...B.values()].filter((r) => sharedSet.has(key(r)) && isHit(r));
   const both = hitsA.filter((r) => isHit(B.get(key(r))));
   return {
+    note:
+      A.size !== B.size
+        ? `The steps tested different numbers of associations (${A.size} vs ${B.size}); hit counts are restricted to the ${shared.length} shared ones, and FDR q-values are not directly comparable across steps.`
+        : undefined,
     n_a: A.size,
     n_b: B.size,
     n_shared: shared.length,
