@@ -350,10 +350,21 @@ export function createServer(cfg: StudioConfig): McpServer {
     {
       title: "Render the manuscript",
       description: "Assemble paper/manuscript.md from the sections, generated Methods, Table 1 and the analysis log, filling tokens from the latest outputs. With list_tokens, also return the available tokens (optionally only those starting with a prefix such as 's03.').",
-      inputSchema: { list_tokens: z.boolean().optional(), prefix: z.string().optional() },
+      inputSchema: {
+        list_tokens: z.boolean().optional(),
+        prefix: z.string().optional(),
+        primary_step_id: z.string().optional().describe("Make this scan the paper's primary scan (Table 1, rigor checks). Default: the latest scan of every eligible variable"),
+      },
     },
-    safe(({ list_tokens, prefix }) => {
+    safe(({ list_tokens, prefix, primary_step_id }) => {
       const m = studio.study();
+      if (primary_step_id) {
+        const s = studio.store.getStep(m, primary_step_id);
+        if (s.type !== "scan") throw new Error(`${s.id} is a ${s.type} step; the primary step must be a scan.`);
+        m.primary_step = s.id;
+        studio.store.journal(m, "note", `Primary scan for the paper set to ${s.id}.`);
+        studio.store.save(m);
+      }
       const r = renderManuscript(studio.store, m);
       const out: Record<string, unknown> = { manuscript: r.file, sections: r.sections, unresolved_tokens: r.unresolved, rigor_gaps: r.rigor.filter((x) => !x.ok) };
       if (list_tokens) {

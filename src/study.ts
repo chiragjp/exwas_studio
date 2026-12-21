@@ -77,6 +77,8 @@ export interface StudyManifest {
   anchor: { type: AnchorType; variable: string; description?: string };
   population: { label: string; criteria: string };
   primary_model: number;
+  /** Step whose results are the paper's primary scan (Table 1, rigor checks). Default: the latest unrestricted scan. */
+  primary_step?: string;
   steps: Step[];
   journal: JournalEntry[];
 }

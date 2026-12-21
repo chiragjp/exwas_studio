@@ -233,9 +233,19 @@ export function writeSection(store: StudyStore, m: StudyManifest, section: strin
   return f;
 }
 
-function primaryScan(store: StudyStore, m: StudyManifest): Step | undefined {
+function isRestricted(s: Step): boolean {
+  const p = s.params as Record<string, unknown>;
+  return (Array.isArray(p.targets) && p.targets.length > 0) || !!p.targets_from;
+}
+
+/** The paper's primary scan: the one named in the manifest, else the latest finished scan of every eligible variable, else the latest finished scan, else the atlas seed. */
+export function primaryScan(store: StudyStore, m: StudyManifest): Step | undefined {
+  if (m.primary_step) {
+    const s = m.steps.find((x) => x.id === m.primary_step);
+    if (s && done(store, s)) return s;
+  }
   const scans = m.steps.filter((s) => s.type === "scan" && done(store, s));
-  return scans[0] ?? m.steps.find((s) => s.type === "atlas_seed" && done(store, s));
+  return [...scans].reverse().find((s) => !isRestricted(s)) ?? scans[scans.length - 1] ?? m.steps.find((s) => s.type === "atlas_seed" && done(store, s));
 }
 
 export function table1(store: StudyStore, m: StudyManifest, topN = 20): string {
@@ -244,7 +254,9 @@ export function table1(store: StudyStore, m: StudyManifest, topN = 20): string {
   const rows = loadMeta(store, m, step);
   const model = chooseModel(m, rows);
   const hits = rows.filter((r) => r.model_number === model).sort((a, b) => a.p_value - b.p_value).slice(0, topN).map((r) => toHit(m, r));
-  return `**Table 1.** Top ${hits.length} associations with ${m.anchor.description ?? m.anchor.variable} (step ${step.id}, ${MODEL_DESCRIPTIONS[model] ?? `model ${model}`}). β is per SD of the log10 exposure, in SD units of the phenotype.\n\n${hitsTableMarkdown(hits)}`;
+  const few = hits.filter((h) => (h.k ?? 0) < 3).length;
+  const note = few ? ` ${few} of these rest on fewer than 3 survey cycles (k < 3); treat them as less reliable.` : "";
+  return `**Table 1.** Top ${hits.length} associations with ${m.anchor.description ?? m.anchor.variable} (step ${step.id}, ${MODEL_DESCRIPTIONS[model] ?? `model ${model}`}). β is per SD of the log10 exposure, in SD units of the phenotype.${note}\n\n${hitsTableMarkdown(hits)}`;
 }
 
 export function analysisLog(m: StudyManifest): string {
@@ -266,11 +278,17 @@ export interface RigorItem {
 export function rigorChecklist(store: StudyStore, m: StudyManifest, sections: Map<string, string>): RigorItem[] {
   const finished = m.steps.filter((s) => done(store, s));
   const scans = finished.filter((s) => ["scan", "sensitivity", "stratified", "dose_response", "vibration"].includes(s.type));
-  const primary = finished.find((s) => s.type === "scan");
+  const ps = primaryScan(store, m);
+  const primary = ps && ps.type === "scan" ? ps : undefined;
+  const primaryRows = primary ? loadMeta(store, m, primary) : [];
+  const pm = primaryRows.length ? chooseModel(m, primaryRows) : m.primary_model;
+  const fdrHits = primaryRows.filter((r) => r.model_number === pm && (r.p_fdr ?? 1) < 0.05);
+  const thin = fdrHits.filter((r) => Number(r.k ?? 0) < 3);
   const prose = [...sections.values()].join("\n").toLowerCase();
   const pre = m.steps.filter((s) => s.prespecified).length;
   return [
-    { check: "Associations reported in the context of the whole scan", ok: !!primary, detail: primary ? `${primary.id} scans every eligible ${m.anchor.type === "phenotype" ? "exposure" : "phenotype"}` : "no recomputed scan yet; only the atlas seed" },
+    { check: "Associations reported in the context of the whole scan", ok: !!primary && !isRestricted(primary), detail: !primary ? "no recomputed scan yet; only the atlas seed" : isRestricted(primary) ? `${primary.id} is restricted to chosen targets; add a scan of every eligible ${m.anchor.type === "phenotype" ? "exposure" : "phenotype"}` : `${primary.id} scans every eligible ${m.anchor.type === "phenotype" ? "exposure" : "phenotype"}` },
+    { check: "FDR findings rest on at least 3 survey cycles", ok: !!primary && thin.length === 0, detail: !primary ? "no recomputed scan yet" : thin.length ? `${thin.length} of ${fdrHits.length} FDR hits in ${primary.id} have k < 3 (${thin.slice(0, 5).map((r) => r.exposure === m.anchor.variable ? r.phenotype : r.exposure).join(", ")}${thin.length > 5 ? ", …" : ""}); don't headline them` : `all ${fdrHits.length} FDR hits have k ≥ 3` },
     { check: "False discovery control stated in the text", ok: /fdr|false discovery|bonferroni/.test(prose), detail: "Results/Discussion should mention FDR or Bonferroni next to the headline findings" },
     { check: "All available survey cycles used in the primary scan", ok: !!primary && !primary.params.series, detail: primary?.params.series ? `primary scan restricted to ${(primary.params.series as string[]).join(",")}; justify this in the rationale` : "all cycles" },
     { check: "Population restriction is justified", ok: !m.population.criteria || m.question.length > 0 || m.journal.some((j) => j.kind === "note"), detail: m.population.criteria ? `criteria: ${m.population.criteria}` : "no restriction" },
