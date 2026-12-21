@@ -1,0 +1,390 @@
+/**
+ * exwas-studio MCP server: a small, study-centric tool surface for writing
+ * ExWAS and PheWAS papers. Every tool acts on the open study; every number
+ * the assistant reports should come from a step's outputs.
+ */
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import fs from "fs";
+import path from "path";
+import { z } from "zod";
+import type { StudioConfig } from "./config.js";
+import { dataFingerprint } from "./fingerprint.js";
+import { bindings, generateMethods, MODEL_DESCRIPTIONS, renderManuscript, writeSection } from "./paper.js";
+import { chooseModel, compareMeta, filterRows, loadMeta, summarizeStep, toHit } from "./results.js";
+import { isRunning, logTail, startRun } from "./runner.js";
+import { Studio } from "./studio.js";
+import type { StepType, StudyManifest } from "./study.js";
+
+export const INSTRUCTIONS = `exwas-studio helps one researcher take one question from an exposome-phenome atlas entry to a reproducible paper.
+
+How to work:
+- One study at a time. A study is anchored on ONE phenotype (ExWAS: all exposures vs that phenotype) or ONE exposure (PheWAS: that exposure vs all phenotypes), optionally in a restricted population (inclusion criteria such as "RIDEXPRG == 1" for pregnant participants or "DIQ010 == 1" for people with diabetes).
+- Start with find_variable, then study_new. The atlas results seed the study as step s01.
+- Plan analyses as steps with add_analysis. Each step has a rationale and is labelled pre-specified or exploratory: say which honestly. Prefer a few well-motivated steps (recompute in the study population, discovery/replication by cycle, stratification, sensitivity adjustment, dose-response, vibration of effects) over many ad hoc ones.
+- Recomputed scans run in the background (minutes to an hour). Check study_status; do not re-add a step to "retry" it, use run_step.
+- Report only numbers returned by get_results/compare_steps/study_status. Cite the step id (e.g. "s03") next to each number. NHANES is cross-sectional: write "associated with", never causal language, and mention multiple testing (FDR) and heterogeneity (I²).
+- For the paper, use paper_methods for Methods, and write other sections with paper_write using tokens such as {{s02.n_fdr}}, {{s02.top1.description}} or {{s02.hit.LBXBCD.estimate|3}} instead of typing numbers. paper_render resolves tokens and lists any that are unresolved. Formats: |p (p-value), |2 (decimals), |pct, |int.
+- When data is refreshed, refresh_data re-runs stale steps and records what changed in CHANGES.md; the manuscript re-renders with the new numbers.`;
+
+function json(obj: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(obj, (_k, v) => (typeof v === "number" && !Number.isInteger(v) ? Number(v.toPrecision(5)) : v), 2) }] };
+}
+function fail(err: unknown) {
+  return { content: [{ type: "text" as const, text: `Error: ${(err as Error).message ?? String(err)}` }], isError: true };
+}
+const safe =
+  <A,>(fn: (a: A) => Promise<unknown> | unknown) =>
+  async (a: A) => {
+    try {
+      return json(await fn(a));
+    } catch (e) {
+      return fail(e);
+    }
+  };
+
+const MODEL = z.number().int().min(1).max(9).optional().describe("Atlas adjustment model (1 unadjusted, 2 full SES+demographics, 6 age/sex/ethnicity [default primary]). Defaults to the study's primary model.");
+
+export function studyStatus(studio: Studio, m: StudyManifest) {
+  const now = dataFingerprint(studio.cfg);
+  return {
+    study: m.id,
+    title: m.title,
+    question: m.question || undefined,
+    anchor: m.anchor,
+    population: m.population,
+    primary_model: `${m.primary_model}: ${MODEL_DESCRIPTIONS[m.primary_model]}`,
+    folder: studio.store.dir(m.id),
+    data: { nhanes: now.nhanes?.name ?? null, atlas: now.atlas?.name ?? null },
+    steps: m.steps.map((s) => {
+      const last = studio.store.lastRun(s);
+      const sum = last?.status === "done" ? summarizeStep(studio.store, m, s, undefined, 3) : null;
+      return {
+        id: s.id,
+        type: s.type,
+        title: s.title,
+        prespecified: s.prespecified,
+        status: last?.status ?? "not run",
+        runs: s.runs.length,
+        finished_at: last?.finished_at,
+        error: last?.status === "failed" ? last.error : undefined,
+        progress: last?.status === "running" ? logTail(studio.store, m, s, 3) : undefined,
+        stale: last?.status === "done" && (last.data_fingerprint.nhanes?.sha256_head_tail !== now.nhanes?.sha256_head_tail) ? true : undefined,
+        summary: sum ? { model: sum.model, n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, top: sum.top.map((h) => `${h.target} ${h.description} β=${h.estimate.toFixed(3)} p=${h.p_value.toExponential(1)}`), ...(sum.extra && typeof sum.extra.n_replicated === "number" ? { n_discovered: sum.extra.n_discovered, n_replicated: sum.extra.n_replicated } : {}) } : undefined,
+      };
+    }),
+    recent_journal: m.journal.slice(-5),
+  };
+}
+
+export function createServer(cfg: StudioConfig): McpServer {
+  const studio = new Studio(cfg);
+  const server = new McpServer({ name: "exwas-studio", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+
+  server.registerTool(
+    "find_variable",
+    {
+      title: "Find a phenotype or exposure",
+      description: "Search the atlas catalog of NHANES phenotypes and exposures by name, code or category (e.g. 'fasting glucose', 'cadmium', 'LBXGLU'). Returns codes, descriptions, categories, cycles and the largest per-cycle sample size.",
+      inputSchema: {
+        query: z.string().describe("Words or a variable code"),
+        kind: z.enum(["phenotype", "exposure"]).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      },
+    },
+    safe(async ({ query, kind, limit }) => ({ results: await studio.findVariable(query, kind, limit ?? 15) })),
+  );
+
+  server.registerTool(
+    "study_new",
+    {
+      title: "Start a study from an atlas entry",
+      description: "Create a study anchored on one phenotype (ExWAS) or one exposure (PheWAS), optionally restricted to a population by inclusion criteria. Seeds step s01 with the published atlas estimates and returns its top associations.",
+      inputSchema: {
+        phenotype: z.string().optional().describe("Phenotype code for an ExWAS, e.g. LBXGLU"),
+        exposure: z.string().optional().describe("Exposure code for a PheWAS, e.g. LBXBCD"),
+        title: z.string().optional(),
+        question: z.string().optional().describe("The research question in one or two sentences"),
+        criteria: z.string().optional().describe("Inclusion criteria as an expression over NHANES variables, e.g. 'RIDEXPRG == 1' (pregnant) or 'DIQ010 == 1 & RIDAGEYR >= 20'. Applies to every recomputed step."),
+        population_label: z.string().optional().describe("Plain-language name for the population, e.g. 'pregnant women'"),
+        primary_model: MODEL,
+      },
+    },
+    safe(async (a) => {
+      if (!!a.phenotype === !!a.exposure) throw new Error("Give exactly one of phenotype (ExWAS) or exposure (PheWAS).");
+      const { m, seed } = await studio.newStudy({
+        anchorType: a.phenotype ? "phenotype" : "exposure",
+        variable: (a.phenotype ?? a.exposure)!,
+        title: a.title,
+        question: a.question,
+        criteria: a.criteria,
+        populationLabel: a.population_label,
+        primaryModel: a.primary_model,
+      });
+      const s = studio.store.getStep(m, seed.id);
+      const last = studio.store.lastRun(s);
+      return {
+        study: m.id,
+        title: m.title,
+        folder: studio.store.dir(m.id),
+        population: m.population,
+        seed: last?.status === "done" ? summarizeStep(studio.store, m, s, undefined, 10) : { status: last?.status, error: last?.error, log: logTail(studio.store, m, s, 15) },
+        note: m.population.criteria
+          ? "The atlas seed covers all participants; recompute the scan in this population with add_analysis(type='scan')."
+          : "Next: add_analysis to recompute (scan), replicate, stratify or test sensitivity.",
+      };
+    }),
+  );
+
+  server.registerTool(
+    "study_list",
+    { title: "List studies", description: "List all studies with their anchor, population and number of steps.", inputSchema: {} },
+    safe(() => ({ current: studio.current, studies: studio.store.list().map((m) => ({ id: m.id, title: m.title, anchor: m.anchor.variable, population: m.population.label, steps: m.steps.length, created_at: m.created_at })) })),
+  );
+
+  server.registerTool(
+    "study_open",
+    { title: "Open a study", description: "Make a study the current one and show its status.", inputSchema: { study_id: z.string() } },
+    safe(({ study_id }) => studyStatus(studio, studio.study(study_id))),
+  );
+
+  server.registerTool(
+    "study_status",
+    { title: "Study status", description: "Steps, run status and progress, headline results, staleness against the current data, and the latest journal entries.", inputSchema: { study_id: z.string().optional() } },
+    safe(({ study_id }) => studyStatus(studio, studio.study(study_id))),
+  );
+
+  server.registerTool(
+    "add_analysis",
+    {
+      title: "Add an analysis step",
+      description: `Add one analysis step to the open study and (by default) start it. Types:
+- scan: recompute the full ExWAS/PheWAS from individual-level data (in the study population). Optional models, series (cycles A..J), targets.
+- replication: split a finished scan's cycles into discovery and replication sets (no recompute; fast).
+- stratified: repeat a scan within strata (>= 2 {label, criteria}) and test heterogeneity between strata.
+- sensitivity: re-run with extra_covariates and/or narrower criteria, usually on targets_from an earlier step's hits.
+- dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
+- vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.`,
+      inputSchema: {
+        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration"]),
+        title: z.string().describe("Short name, e.g. 'Full ExWAS in pregnant women'"),
+        rationale: z.string().describe("Why this analysis: what question it answers or what bias it addresses"),
+        prespecified: z.boolean().describe("true if planned before seeing results of this study; false if exploratory/data-driven"),
+        run: z.boolean().optional().describe("Start immediately (default true)"),
+        models: z.array(z.number().int().min(1).max(9)).optional().describe("Adjustment models to fit (default 1, 2, 6)"),
+        series: z.array(z.string()).optional().describe("Restrict to cycles, e.g. ['E','F','G','H','I','J']"),
+        targets: z.array(z.string()).optional().describe("Restrict to these exposures (ExWAS) or phenotypes (PheWAS)"),
+        targets_from: z.object({ step_id: z.string(), filter: z.enum(["fdr", "bonferroni", "nominal"]).optional(), model: z.number().int().optional() }).optional().describe("Take targets from an earlier step's hits"),
+        criteria: z.string().optional().describe("Extra inclusion criteria for this step (combined with the study population)"),
+        extra_covariates: z.array(z.string()).optional().describe("Additional adjustment variables, e.g. ['BMXBMI','LBXCOT']"),
+        strata: z.array(z.object({ label: z.string(), criteria: z.string() })).optional().describe("For stratified: e.g. [{label:'men',criteria:'RIAGENDR == 1'},{label:'women',criteria:'RIAGENDR == 2'}]"),
+        source_step_id: z.string().optional().describe("For replication: the scan to split"),
+        discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
+        replication: z.array(z.string()).optional().describe("For replication: replication cycles"),
+        quantile_breaks: z.array(z.number()).optional(),
+        min_n_after: z.number().int().optional().describe("Minimum participants per cycle after criteria (default 200)"),
+      },
+    },
+    safe(async (a) => {
+      const m = studio.study();
+      const { type, title, rationale, prespecified, run, ...params } = a;
+      const { m: m2, step } = await studio.addAnalysis(m, { type: type as StepType, title, rationale, prespecified, run: run ?? true, params });
+      const s = studio.store.getStep(m2, step.id);
+      const last = studio.store.lastRun(s);
+      return {
+        step: s.id,
+        type: s.type,
+        params: s.params,
+        status: last?.status ?? "not started",
+        result: last?.status === "done" ? summarizeStep(studio.store, m2, s) : undefined,
+        error: last?.status === "failed" ? last.error : undefined,
+        script: path.join(studio.store.stepDir(m2, s), "analysis.R"),
+        note: last?.status === "running" ? "Running in the background; check study_status." : undefined,
+      };
+    }),
+  );
+
+  server.registerTool(
+    "run_step",
+    { title: "Re-run a step", description: "Re-run a step (after a failure, or to refresh it). Earlier outputs are kept in history/ for comparison.", inputSchema: { step_id: z.string(), wait: z.boolean().optional().describe("Block until done (only for quick steps)") } },
+    safe(async ({ step_id, wait }) => {
+      const m = studio.study();
+      const s = studio.store.getStep(m, step_id);
+      await startRun(studio.store, m, s, { reason: "rerun", wait: !!wait });
+      const last = studio.store.lastRun(s);
+      return { step: s.id, status: last?.status, error: last?.error, result: last?.status === "done" ? summarizeStep(studio.store, m, s) : undefined };
+    }),
+  );
+
+  server.registerTool(
+    "get_results",
+    {
+      title: "Get results of a step",
+      description: "Associations from a finished step: β (SD units), 95% CI, p, FDR q, I², number of cycles k and total n. For replication steps also returns discovery/replication estimates; for stratified steps, per-stratum results and heterogeneity.",
+      inputSchema: {
+        step_id: z.string(),
+        model: MODEL,
+        filter: z.enum(["fdr", "bonferroni", "nominal", "all"]).optional().describe("Default: all, sorted by p"),
+        variables: z.array(z.string()).optional(),
+        stratum: z.string().optional(),
+        top_n: z.number().int().min(1).max(500).optional(),
+      },
+    },
+    safe(({ step_id, model, filter, variables, stratum, top_n }) => {
+      const m = studio.study();
+      const s = studio.store.getStep(m, step_id);
+      if (isRunning(s)) return { step: s.id, status: "running", progress: logTail(studio.store, m, s, 5) };
+      const rows = loadMeta(studio.store, m, s);
+      const mod = chooseModel(m, rows, model);
+      const sel = filterRows(m, rows, { model: mod, filter: filter ?? "all", variables, stratum }).slice(0, top_n ?? 25);
+      const sum = summarizeStep(studio.store, m, s, mod, 0);
+      return {
+        step: s.id,
+        title: s.title,
+        model: `${mod}: ${MODEL_DESCRIPTIONS[mod]}`,
+        counts: sum ? { n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, n_bonferroni05: sum.n_bonferroni05 } : undefined,
+        extra: summarizeStep(studio.store, m, s, mod, top_n ?? 10)?.extra,
+        results: sel.map((r) => toHit(m, r)),
+        files: { meta: path.join(studio.store.outputDir(m, s), "meta.csv"), per_cycle: path.join(studio.store.outputDir(m, s), "per_unit.csv") },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "compare_steps",
+    { title: "Compare two steps", description: "Concordance between two steps' results (e.g. atlas seed vs recomputed scan, all participants vs a sub-population): correlation of estimates, sign agreement, FDR hits gained and lost, largest changes.", inputSchema: { step_a: z.string(), step_b: z.string(), model: MODEL } },
+    safe(({ step_a, step_b, model }) => {
+      const m = studio.study();
+      const a = studio.store.getStep(m, step_a);
+      const b = studio.store.getStep(m, step_b);
+      const rb = loadMeta(studio.store, m, b);
+      const mod = chooseModel(m, rb, model);
+      return { a: a.id, b: b.id, model: mod, ...compareMeta(m, loadMeta(studio.store, m, a), rb, mod) };
+    }),
+  );
+
+  server.registerTool(
+    "refresh_data",
+    {
+      title: "Check for new data and re-run",
+      description: "Compare each step's recorded data fingerprint with the current data files. With check_only, list stale steps; otherwise re-run them in order (this blocks until done; use the CLI `exwas-studio refresh` for long refreshes), write CHANGES.md and re-render the manuscript.",
+      inputSchema: { check_only: z.boolean().optional(), force: z.boolean().optional().describe("Re-run every step even if data is unchanged") },
+    },
+    safe(async ({ check_only, force }) => {
+      const m = studio.study();
+      return { study: m.id, data: dataFingerprint(cfg), steps: await studio.refresh(m, { checkOnly: check_only ?? true, force: !!force }) };
+    }),
+  );
+
+  server.registerTool(
+    "make_figure",
+    {
+      title: "Make a figure",
+      description: "Draw a publication figure from a step (PNG + PDF in the study's figures/ folder, with the spec to re-draw it): volcano (all associations), forest (top N with 95% CI; by_stratum for stratified steps), concordance (this step vs compare_step_id).",
+      inputSchema: {
+        step_id: z.string(),
+        kind: z.enum(["volcano", "forest", "concordance"]),
+        model: MODEL,
+        top_n: z.number().int().min(3).max(60).optional(),
+        compare_step_id: z.string().optional(),
+        stratum: z.string().optional(),
+        by_stratum: z.boolean().optional(),
+      },
+    },
+    safe(async (a) => {
+      const m = studio.study();
+      const s = studio.store.getStep(m, a.step_id);
+      const cmp = a.compare_step_id ? studio.store.getStep(m, a.compare_step_id) : undefined;
+      if (a.kind === "concordance" && !cmp) throw new Error("concordance needs compare_step_id");
+      return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum });
+    }),
+  );
+
+  server.registerTool(
+    "paper_methods",
+    { title: "Generate Methods", description: "Write the Methods section from the study manifest and run records (data, cycles, population, models, meta-analysis, multiple testing, each additional analysis, software versions). Regenerated on every render, so it always matches what ran.", inputSchema: {} },
+    safe(() => {
+      const m = studio.study();
+      const text = generateMethods(studio.store, m);
+      fs.writeFileSync(path.join(studio.store.dir(m.id), "paper", "methods.generated.md"), text + "\n");
+      return { methods: text };
+    }),
+  );
+
+  server.registerTool(
+    "paper_write",
+    {
+      title: "Write a manuscript section",
+      description: "Save a section (title, abstract, introduction, results, discussion, or any name) as Markdown. Use tokens for every number, e.g. {{s02.n_fdr}}, {{s02.top1.description}}, {{s02.hit.LBXBCD.estimate|3}} (p-values: |p). Omit a 'methods' section to use the generated one. Returns the rendered text and unresolved tokens.",
+      inputSchema: { section: z.string(), markdown: z.string() },
+    },
+    safe(({ section, markdown }) => {
+      const m = studio.study();
+      writeSection(studio.store, m, section, markdown);
+      studio.store.journal(m, "paper", `Section ${section} written.`);
+      studio.store.save(m);
+      const r = renderManuscript(studio.store, m);
+      return { saved: section, manuscript: r.file, unresolved_tokens: r.unresolved, rigor_gaps: r.rigor.filter((x) => !x.ok).map((x) => x.check) };
+    }),
+  );
+
+  server.registerTool(
+    "paper_render",
+    {
+      title: "Render the manuscript",
+      description: "Assemble paper/manuscript.md from the sections, generated Methods, Table 1 and the analysis log, filling tokens from the latest outputs. With list_tokens, also return the available tokens (optionally only those starting with a prefix such as 's03.').",
+      inputSchema: { list_tokens: z.boolean().optional(), prefix: z.string().optional() },
+    },
+    safe(({ list_tokens, prefix }) => {
+      const m = studio.study();
+      const r = renderManuscript(studio.store, m);
+      const out: Record<string, unknown> = { manuscript: r.file, sections: r.sections, unresolved_tokens: r.unresolved, rigor_gaps: r.rigor.filter((x) => !x.ok) };
+      if (list_tokens) {
+        const b = bindings(studio.store, m);
+        out.tokens = [...b.keys()].filter((k) => !prefix || k.startsWith(prefix)).filter((k) => prefix || !k.includes(".hit.")).slice(0, 300);
+        if (!prefix) out.hint = "Per-variable tokens look like sNN.hit.<VARIABLE>.estimate|ci_low|ci_high|p|q|i2|k|n (add .mN for another model). Pass prefix='sNN.hit.' to list them.";
+      }
+      return out;
+    }),
+  );
+
+  server.registerTool(
+    "study_note",
+    { title: "Add a note to the journal", description: "Record an interpretation, decision or caveat in the study journal (kept with the study and shown in status).", inputSchema: { text: z.string() } },
+    safe(({ text }) => {
+      const m = studio.study();
+      studio.store.journal(m, "note", text);
+      studio.store.save(m);
+      return { ok: true, journal_entries: m.journal.length };
+    }),
+  );
+
+  server.registerPrompt(
+    "start-exwas-paper",
+    { title: "Start an ExWAS paper", description: "Begin a phenotype-anchored ExWAS study", argsSchema: { phenotype: z.string().describe("Phenotype name or code"), population: z.string().optional().describe("Optional population, e.g. 'pregnant women'") } },
+    ({ phenotype, population }) => ({
+      messages: [{
+        role: "user",
+        content: {
+          type: "text",
+          text: `I want to write an ExWAS paper on ${phenotype}${population ? ` in ${population}` : ""}. Use exwas-studio: find the variable${population ? " and the NHANES variables that define the population" : ""}, start the study, summarise the atlas seed (number of FDR hits, top associations, heterogeneity), then propose 3-5 pre-specified analyses with a one-line rationale each and wait for my go-ahead before adding them.`,
+        },
+      }],
+    }),
+  );
+
+  server.registerPrompt(
+    "start-phewas-paper",
+    { title: "Start a PheWAS (reverse) paper", description: "Begin an exposure-anchored PheWAS study to find the phenotypes an exposure is associated with", argsSchema: { exposure: z.string(), population: z.string().optional() } },
+    ({ exposure, population }) => ({
+      messages: [{
+        role: "user",
+        content: {
+          type: "text",
+          text: `I want to find the evidence for ${exposure} across the phenome${population ? ` in ${population}` : ""} (a reverse PheWAS). Use exwas-studio: find the exposure, start the study, summarise the atlas seed by phenotype category, then propose 3-5 pre-specified analyses (recompute, replication by cycle, sensitivity, vibration) and wait for my go-ahead.`,
+        },
+      }],
+    }),
+  );
+
+  return server;
+}

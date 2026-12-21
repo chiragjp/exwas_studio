@@ -1,0 +1,312 @@
+/**
+ * The living manuscript.
+ *
+ * - Methods are generated from the manifest and each run's run_info.json, so
+ *   they always describe what actually ran.
+ * - Prose is written per section (paper/sections/<name>.md). Numbers in prose
+ *   are tokens such as {{s02.n_fdr}} or {{s02.hit.LBXBCD.estimate|3}}; render
+ *   replaces them with values from the latest outputs. After a data refresh
+ *   the same prose re-renders with the new numbers.
+ */
+import fs from "fs";
+import path from "path";
+import { chooseModel, fmtNum, fmtP, hitsTableMarkdown, loadMeta, summarizeStep, targetOf, toHit, type MetaRow } from "./results.js";
+import type { Step, StudyManifest, StudyStore } from "./study.js";
+
+export const MODEL_DESCRIPTIONS: Record<number, string> = {
+  1: "unadjusted",
+  2: "age, age², sex, race/ethnicity, income-to-poverty ratio and education",
+  3: "age, age² and sex",
+  4: "age and age²",
+  5: "sex",
+  6: "age, age², sex and race/ethnicity",
+  7: "age, age², sex, income-to-poverty ratio and education",
+  8: "income-to-poverty ratio and education",
+  9: "race/ethnicity",
+};
+
+const SERIES_LABEL: Record<string, string> = {
+  A: "1999–2000", B: "2001–2002", C: "2003–2004", D: "2005–2006", E: "2007–2008",
+  F: "2009–2010", G: "2011–2012", H: "2013–2014", I: "2015–2016", J: "2017–2018",
+  K: "2019–2020", L: "2021–2023",
+};
+
+const SECTION_ORDER = ["title", "abstract", "introduction", "methods", "results", "discussion", "conclusion", "acknowledgements", "references"];
+
+type Bindings = Map<string, string | number | null>;
+
+function done(store: StudyStore, step: Step): boolean {
+  return !!store.lastRun(step, "done");
+}
+
+function runInfo(store: StudyStore, m: StudyManifest, step: Step): Record<string, any> | null {
+  const f = path.join(store.outputDir(m, step), "run_info.json");
+  return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null;
+}
+
+function unitsOf(rows: MetaRow[]): string[] {
+  const s = new Set<string>();
+  for (const r of rows) for (const u of String(r.units ?? "").split(";")) if (u) s.add(u);
+  return [...s].sort();
+}
+
+/** All tokens available for rendering, from every finished step. */
+export function bindings(store: StudyStore, m: StudyManifest): Bindings {
+  const b: Bindings = new Map();
+  b.set("study.title", m.title);
+  b.set("study.anchor", m.anchor.variable);
+  b.set("study.anchor_description", m.anchor.description ?? m.anchor.variable);
+  b.set("study.population", m.population.label);
+  b.set("study.criteria", m.population.criteria || "none");
+  for (const step of m.steps) {
+    if (!done(store, step)) continue;
+    const sum = summarizeStep(store, m, step, undefined, 10);
+    if (!sum) continue;
+    const p = step.id;
+    b.set(`${p}.model`, sum.model);
+    b.set(`${p}.model_description`, MODEL_DESCRIPTIONS[sum.model] ?? `model ${sum.model}`);
+    b.set(`${p}.n_tests`, sum.n_tests);
+    b.set(`${p}.n_fdr`, sum.n_fdr05);
+    b.set(`${p}.n_bonferroni`, sum.n_bonferroni05);
+    b.set(`${p}.n_nominal`, sum.n_nominal05);
+    sum.top.forEach((h, i) => {
+      const t = `${p}.top${i + 1}`;
+      b.set(`${t}.target`, h.target);
+      b.set(`${t}.description`, h.description);
+      b.set(`${t}.estimate`, h.estimate);
+      b.set(`${t}.ci_low`, h.ci_low);
+      b.set(`${t}.ci_high`, h.ci_high);
+      b.set(`${t}.p`, h.p_value);
+      b.set(`${t}.q`, h.p_fdr);
+    });
+    if (sum.extra) {
+      for (const [k, v] of Object.entries(sum.extra)) if (typeof v === "number" || v === null) b.set(`${p}.${k}`, v as number | null);
+    }
+    const rows = loadMeta(store, m, step);
+    const units = unitsOf(rows);
+    if (units.length) b.set(`${p}.cycles`, units.map((u) => SERIES_LABEL[u] ?? u).join(", "));
+    const nMax = rows.reduce((mx, r) => Math.max(mx, Number(r.n_total ?? 0)), 0);
+    if (nMax) b.set(`${p}.n_max`, nMax);
+    for (const r of rows) {
+      const t = targetOf(m, r);
+      const suffix = r.term === "expo" ? "" : `.${r.term}`;
+      const strat = r.stratum ? `.${r.stratum.replace(/[^A-Za-z0-9_]/g, "_")}` : "";
+      const add = (base: string) => {
+        const h = toHit(m, r);
+        b.set(`${base}.estimate`, h.estimate);
+        b.set(`${base}.se`, h.std_error);
+        b.set(`${base}.ci_low`, h.ci_low);
+        b.set(`${base}.ci_high`, h.ci_high);
+        b.set(`${base}.p`, h.p_value);
+        b.set(`${base}.q`, h.p_fdr);
+        b.set(`${base}.i2`, h.i_squared);
+        b.set(`${base}.k`, h.k);
+        b.set(`${base}.n`, h.n_total);
+      };
+      add(`${p}.hit.${t}${suffix}${strat}.m${r.model_number}`);
+      if (r.model_number === sum.model) add(`${p}.hit.${t}${suffix}${strat}`);
+    }
+  }
+  return b;
+}
+
+const TOKEN = /\{\{\s*([A-Za-z0-9_.]+)(?:\|([a-z0-9]+))?\s*\}\}/g;
+
+function format(v: string | number | null | undefined, fmt?: string): string {
+  if (v === null || v === undefined) return "NA";
+  if (typeof v === "string") return v;
+  if (!fmt) return Number.isInteger(v) ? String(v) : fmtNum(v, 3);
+  if (fmt === "p") return fmtP(v);
+  if (fmt === "pct") return `${(v * 100).toFixed(0)}%`;
+  if (fmt === "int") return Math.round(v).toLocaleString("en-US");
+  if (fmt === "e") return v.toExponential(2);
+  if (/^\d$/.test(fmt)) return v.toFixed(Number(fmt));
+  return String(v);
+}
+
+export function renderText(text: string, b: Bindings): { text: string; unresolved: string[] } {
+  const unresolved: string[] = [];
+  const out = text.replace(TOKEN, (whole, key: string, fmt?: string) => {
+    if (!b.has(key)) {
+      unresolved.push(key);
+      return `**[[${key}?]]**`;
+    }
+    return format(b.get(key), fmt);
+  });
+  return { text: out, unresolved: [...new Set(unresolved)] };
+}
+
+/** Methods generated from the manifest and run records. */
+export function generateMethods(store: StudyStore, m: StudyManifest): string {
+  const P: string[] = [];
+  const isEx = m.anchor.type === "phenotype";
+  const anchorName = m.anchor.description ? `${m.anchor.description} (${m.anchor.variable})` : m.anchor.variable;
+  const scans = m.steps.filter((s) => done(store, s) && s.type !== "atlas_seed" && s.type !== "replication");
+  const allUnits = new Set<string>();
+  let nTargets = 0;
+  for (const s of scans) {
+    const rows = loadMeta(store, m, s);
+    unitsOf(rows).forEach((u) => allUnits.add(u));
+    nTargets = Math.max(nTargets, new Set(rows.map((r) => targetOf(m, r))).size);
+  }
+  const cycles = [...allUnits].sort().map((u) => SERIES_LABEL[u] ?? u);
+
+  P.push("### Study population and data");
+  P.push(
+    `We used individual-level data from the National Health and Nutrition Examination Survey (NHANES)${cycles.length ? `, survey cycles ${cycles.join(", ")}` : ""}, as harmonised for the exposome–phenome atlas (nhanespewas). ` +
+      (m.population.criteria
+        ? `Analyses were restricted to ${m.population.label}, defined as participants meeting \`${m.population.criteria}\`; criteria variables were linked by participant identifier (SEQN) within each cycle. `
+        : "All participants with non-missing data were eligible. ") +
+      `Within each cycle, an ${isEx ? "exposure" : "phenotype"} was analysed when at least 500 participants had both measurements in that cycle (the atlas threshold)${m.population.criteria ? `, and at least ${scans.map((x) => Number((x.params as any).min_n_after ?? 200)).reduce((a, b) => Math.min(a, b), 200)} remained after applying the inclusion criteria` : ""}.`,
+  );
+
+  P.push("### Statistical analysis");
+  const primary = MODEL_DESCRIPTIONS[m.primary_model] ?? `model ${m.primary_model}`;
+  P.push(
+    `We conducted an ${isEx ? `exposome-wide association study (ExWAS) of ${anchorName}` : `phenome-wide association study (PheWAS) of ${anchorName}`}${nTargets ? ` across ${nTargets} ${isEx ? "exposures" : "phenotypes"}` : ""}. ` +
+      `Each ${isEx ? "exposure" : "phenotype"} was associated with the ${isEx ? "phenotype" : "exposure"} separately in each survey cycle using survey-weighted linear regression (R package survey; svyglm) accounting for primary sampling units, strata and the appropriate examination, subsample or dietary weight. ` +
+      `Phenotypes were standardised to unit standard deviation. Continuous exposures were log10-transformed (zeros replaced by the square root of the minimum positive value) and standardised; ordinal exposures were standardised without transformation; categorical exposures were modelled as indicator variables relative to the lowest level. ` +
+      `The primary model adjusted for ${primary}. Urinary exposures were additionally adjusted for urinary creatinine and dietary exposures for total energy intake, following the atlas.`,
+  );
+  P.push(
+    "Cycle-specific estimates were combined with unrestricted weighted least squares (UWLS) meta-analysis (Stanley & Doucouliagos, 2013), and heterogeneity across cycles was summarised with I². " +
+      "We controlled the false discovery rate within each scan with the Benjamini–Hochberg procedure (q < 0.05) and also report Bonferroni-corrected significance.",
+  );
+
+  const typeText = (s: Step): string | null => {
+    const pr = s.params as Record<string, any>;
+    const tag = s.prespecified ? "Pre-specified" : "Exploratory";
+    const models = Array.isArray(pr.models) ? (pr.models as number[]).map((n) => MODEL_DESCRIPTIONS[n] ?? n).join("; ") : null;
+    switch (s.type) {
+      case "atlas_seed":
+        return `The starting point was the published atlas estimate set for ${anchorName} (step ${s.id}).`;
+      case "scan":
+        return `${tag} (step ${s.id}): ${s.title}.${models ? ` Models: ${models}.` : ""}${pr.series ? ` Cycles: ${(pr.series as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")}.` : ""}`;
+      case "replication":
+        return `${tag} (step ${s.id}): to assess internal replication, cycles ${(pr.discovery as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} formed a discovery set and cycles ${(pr.replication as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} a replication set, each meta-analysed separately. An association was considered replicated when it reached FDR q < ${pr.fdr ?? 0.05} in discovery and p < ${pr.replication_alpha ?? 0.05} in replication with the same direction of effect.`;
+      case "stratified":
+        return `${tag} (step ${s.id}): analyses were repeated within strata (${(pr.strata as Array<{ label: string; criteria: string }>).map((x) => `${x.label}: \`${x.criteria}\``).join("; ")}); differences between strata were tested with Cochran's Q on the meta-analytic estimates.`;
+      case "sensitivity":
+        return `${tag} (step ${s.id}): ${s.title}.${pr.extra_covariates ? ` Models were additionally adjusted for ${(pr.extra_covariates as string[]).join(", ")}.` : ""}${pr.criteria && pr.criteria !== m.population.criteria ? ` The sample was restricted to \`${pr.criteria}\`.` : ""}`;
+      case "dose_response":
+        return `${tag} (step ${s.id}): to examine the shape of association, continuous exposures were categorised at survey-weighted quantiles (${((pr.quantile_breaks as number[]) ?? [0, 0.25, 0.5, 0.75, 1]).join(", ")}) and compared with the lowest category.`;
+      case "vibration":
+        return `${tag} (step ${s.id}): vibration of effects was assessed by re-estimating associations across ${models ?? "all nine atlas adjustment models"}.`;
+      default:
+        return null;
+    }
+  };
+  const extra = m.steps.filter((s) => s.type !== "scan" || m.steps.filter((x) => x.type === "scan").indexOf(s) > 0).map(typeText).filter(Boolean);
+  if (extra.length) {
+    P.push("### Additional analyses");
+    P.push(extra.join("\n\n"));
+  }
+
+  const info = scans.map((s) => runInfo(store, m, s)).find(Boolean);
+  P.push("### Software and reproducibility");
+  P.push(
+    `Analyses were run with exwas-studio (engine ${info?.engine_version ?? "?"}) in ${info?.r_version ?? "R"} using nhanespewas ${info?.packages?.nhanespewas ?? "?"} and survey ${info?.packages?.survey ?? "?"}. ` +
+      `Each analysis step is stored with its full parameter set and the exact R script that produced it; the complete analysis can be re-run from the raw data with \`Rscript run_all.R\`. ` +
+      (m.steps.every((s) => s.prespecified)
+        ? `All ${m.steps.length} analysis steps were pre-specified.`
+        : `${m.steps.filter((s) => s.prespecified).length} of ${m.steps.length} analysis steps were pre-specified; the others (${m.steps.filter((s) => !s.prespecified).map((s) => s.id).join(", ")}) are exploratory and labelled as such.`),
+  );
+  return P.join("\n\n");
+}
+
+function readSections(store: StudyStore, m: StudyManifest): Map<string, string> {
+  const dir = path.join(store.dir(m.id), "paper", "sections");
+  const map = new Map<string, string>();
+  if (!fs.existsSync(dir)) return map;
+  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".md"))) map.set(f.replace(/\.md$/, ""), fs.readFileSync(path.join(dir, f), "utf8"));
+  return map;
+}
+
+export function writeSection(store: StudyStore, m: StudyManifest, section: string, markdown: string): string {
+  const name = section.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  const dir = path.join(store.dir(m.id), "paper", "sections");
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, `${name}.md`);
+  fs.writeFileSync(f, markdown.trim() + "\n");
+  return f;
+}
+
+function primaryScan(store: StudyStore, m: StudyManifest): Step | undefined {
+  const scans = m.steps.filter((s) => s.type === "scan" && done(store, s));
+  return scans[0] ?? m.steps.find((s) => s.type === "atlas_seed" && done(store, s));
+}
+
+export function table1(store: StudyStore, m: StudyManifest, topN = 20): string {
+  const step = primaryScan(store, m);
+  if (!step) return "";
+  const rows = loadMeta(store, m, step);
+  const model = chooseModel(m, rows);
+  const hits = rows.filter((r) => r.model_number === model).sort((a, b) => a.p_value - b.p_value).slice(0, topN).map((r) => toHit(m, r));
+  return `**Table 1.** Top ${hits.length} associations with ${m.anchor.description ?? m.anchor.variable} (step ${step.id}, ${MODEL_DESCRIPTIONS[model] ?? `model ${model}`}). β is per SD of the log10 exposure, in SD units of the phenotype.\n\n${hitsTableMarkdown(hits)}`;
+}
+
+export function analysisLog(m: StudyManifest): string {
+  const rows = m.steps.map((s) => `| ${s.id} | ${s.type} | ${s.prespecified ? "pre-specified" : "exploratory"} | ${s.title} | ${s.rationale.replace(/\|/g, "/")} |`);
+  return `| Step | Type | Status | Title | Rationale |\n|---|---|---|---|---|\n${rows.join("\n")}`;
+}
+
+export interface RigorItem {
+  check: string;
+  ok: boolean;
+  detail: string;
+}
+
+/**
+ * Built-in checks against the failure modes of formulaic single-factor NHANES
+ * papers (Suchak et al., PLoS Biol 2025): no false-discovery control, single
+ * factors without context, and selective cycles or subgroups.
+ */
+export function rigorChecklist(store: StudyStore, m: StudyManifest, sections: Map<string, string>): RigorItem[] {
+  const finished = m.steps.filter((s) => done(store, s));
+  const scans = finished.filter((s) => ["scan", "sensitivity", "stratified", "dose_response", "vibration"].includes(s.type));
+  const primary = finished.find((s) => s.type === "scan");
+  const prose = [...sections.values()].join("\n").toLowerCase();
+  const pre = m.steps.filter((s) => s.prespecified).length;
+  return [
+    { check: "Associations reported in the context of the whole scan", ok: !!primary, detail: primary ? `${primary.id} scans every eligible ${m.anchor.type === "phenotype" ? "exposure" : "phenotype"}` : "no recomputed scan yet; only the atlas seed" },
+    { check: "False discovery control stated in the text", ok: /fdr|false discovery|bonferroni/.test(prose), detail: "Results/Discussion should mention FDR or Bonferroni next to the headline findings" },
+    { check: "All available survey cycles used in the primary scan", ok: !!primary && !primary.params.series, detail: primary?.params.series ? `primary scan restricted to ${(primary.params.series as string[]).join(",")}; justify this in the rationale` : "all cycles" },
+    { check: "Population restriction is justified", ok: !m.population.criteria || m.question.length > 0 || m.journal.some((j) => j.kind === "note"), detail: m.population.criteria ? `criteria: ${m.population.criteria}` : "no restriction" },
+    { check: "Internal replication across cycles", ok: finished.some((s) => s.type === "replication"), detail: "add a replication step (discovery vs replication cycles)" },
+    { check: "Robustness to adjustment (sensitivity or vibration)", ok: finished.some((s) => s.type === "sensitivity" || s.type === "vibration"), detail: "add a sensitivity or vibration step" },
+    { check: "Analyses labelled pre-specified vs exploratory", ok: true, detail: `${pre} of ${m.steps.length} steps pre-specified` },
+    { check: "Every step re-runnable from raw data", ok: scans.every((s) => !!store.lastRun(s, "done")?.engine_sha256), detail: "run_all.R + steps/*/analysis.R" },
+  ];
+}
+
+/** Assemble and render paper/manuscript.md. */
+export function renderManuscript(store: StudyStore, m: StudyManifest): { file: string; unresolved: string[]; sections: string[]; rigor: RigorItem[] } {
+  const b = bindings(store, m);
+  const sections = readSections(store, m);
+  const methodsGenerated = generateMethods(store, m);
+  fs.writeFileSync(path.join(store.dir(m.id), "paper", "methods.generated.md"), methodsGenerated + "\n");
+  const names = [...sections.keys()].sort((a, c) => {
+    const ia = SECTION_ORDER.indexOf(a), ic = SECTION_ORDER.indexOf(c);
+    return (ia < 0 ? 99 : ia) - (ic < 0 ? 99 : ic) || a.localeCompare(c);
+  });
+  const parts: string[] = [`# ${sections.get("title")?.trim() ?? m.title}`];
+  const ordered = names.filter((n) => n !== "title");
+  if (!ordered.includes("methods")) {
+    const at = ordered.findIndex((n) => SECTION_ORDER.indexOf(n) > SECTION_ORDER.indexOf("methods") || SECTION_ORDER.indexOf(n) < 0);
+    ordered.splice(at < 0 ? ordered.length : at, 0, "methods");
+  }
+  for (const n of ordered) {
+    const body = n === "methods" && !sections.has("methods") ? methodsGenerated : sections.get(n) ?? "";
+    parts.push(`## ${n[0].toUpperCase()}${n.slice(1)}\n\n${body.trim()}`);
+  }
+  const t1 = table1(store, m);
+  if (t1) parts.push(`## Tables\n\n${t1}`);
+  parts.push(`## Supplementary: analysis log\n\n${analysisLog(m)}`);
+  const rigor = rigorChecklist(store, m, sections);
+  parts.push(`## Supplementary: rigor checklist\n\n${rigor.map((r) => `- [${r.ok ? "x" : " "}] ${r.check} (${r.detail})`).join("\n")}`);
+  const { text, unresolved } = renderText(parts.join("\n\n"), b);
+  const stamp = `<!-- rendered by exwas-studio ${new Date().toISOString()} from study ${m.id}; edit paper/sections/*.md, not this file -->\n\n`;
+  const file = path.join(store.dir(m.id), "paper", "manuscript.md");
+  fs.writeFileSync(file, stamp + text + "\n");
+  return { file, unresolved, sections: ordered, rigor };
+}

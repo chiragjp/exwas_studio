@@ -1,0 +1,293 @@
+/**
+ * The service layer shared by the MCP server and the CLI.
+ */
+import { spawn } from "child_process";
+import fs from "fs";
+import path from "path";
+import { rEnv, type StudioConfig } from "./config.js";
+import { changedInputs, dataFingerprint, shortFingerprint } from "./fingerprint.js";
+import { renderManuscript } from "./paper.js";
+import { compareMeta, chooseModel, loadMeta, type MetaRow } from "./results.js";
+import { isRunning, startRun, syncStudy } from "./runner.js";
+import { nowIso, StudyStore, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
+
+export interface CatalogEntry {
+  variable: string;
+  kind: "phenotype" | "exposure";
+  description?: string | null;
+  category?: string | null;
+  subcategory?: string | null;
+  n_partners?: number;
+  max_n?: number;
+  n_cycles?: number;
+  first_year?: number;
+  last_year?: number;
+}
+
+export function runR(cfg: StudioConfig, script: string, args: string[], cwd?: string): Promise<{ code: number; log: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(cfg.rscript, [script, ...args], { env: rEnv(cfg), cwd });
+    let log = "";
+    child.stdout.on("data", (d) => (log += d));
+    child.stderr.on("data", (d) => (log += d));
+    child.on("error", (e) => resolve({ code: 127, log: `could not start ${cfg.rscript}: ${e.message}` }));
+    child.on("exit", (code) => resolve({ code: code ?? 1, log }));
+  });
+}
+
+export class Studio {
+  store: StudyStore;
+  current: string | null = null;
+  private catalogCache: CatalogEntry[] | null = null;
+
+  constructor(public cfg: StudioConfig) {
+    this.store = new StudyStore(cfg);
+  }
+
+  // ---------------------------------------------------------------- catalog
+  async catalog(): Promise<CatalogEntry[]> {
+    if (this.catalogCache) return this.catalogCache;
+    const fp = dataFingerprint(this.cfg);
+    const tag = `${fp.nhanes?.sha256_head_tail.slice(0, 12) ?? "none"}-${fp.sample_size?.sha256_head_tail.slice(0, 8) ?? "pkg"}`;
+    const dir = path.join(this.cfg.studiesDir, ".catalog");
+    const file = path.join(dir, `catalog-${tag}.json`);
+    if (!fs.existsSync(file)) {
+      if (!this.cfg.nhanesDb) throw new Error("No NHANES database configured (EXWAS_STUDIO_NHANES_DB or EXWAS_STUDIO_DATA_DIR).");
+      fs.mkdirSync(dir, { recursive: true });
+      const r = await runR(this.cfg, path.join(this.cfg.engineDir, "studio_catalog.R"), [file]);
+      if (r.code !== 0 || !fs.existsSync(file)) throw new Error(`Building the variable catalog failed:\n${r.log.slice(-2000)}`);
+    }
+    this.catalogCache = JSON.parse(fs.readFileSync(file, "utf8")) as CatalogEntry[];
+    return this.catalogCache;
+  }
+
+  async findVariable(query: string, kind?: "phenotype" | "exposure", limit = 15): Promise<CatalogEntry[]> {
+    return searchCatalog(await this.catalog(), query, kind, limit);
+  }
+
+  async describe(variable: string, kind: "phenotype" | "exposure"): Promise<CatalogEntry | undefined> {
+    return (await this.catalog()).find((c) => c.variable === variable && c.kind === kind);
+  }
+
+  // ---------------------------------------------------------------- studies
+  study(id?: string): StudyManifest {
+    const sid = id ?? this.current;
+    if (!sid) throw new Error("No study is open. Use study_new or study_open first.");
+    const m = syncStudy(this.store, this.store.load(sid));
+    this.current = m.id;
+    return m;
+  }
+
+  async newStudy(opts: {
+    anchorType: AnchorType;
+    variable: string;
+    title?: string;
+    question?: string;
+    criteria?: string;
+    populationLabel?: string;
+    primaryModel?: number;
+  }): Promise<{ m: StudyManifest; seed: Step }> {
+    const variable = opts.variable.trim().toUpperCase();
+    const entry = await this.describe(variable, opts.anchorType).catch(() => undefined);
+    if (!entry) {
+      const near = await this.findVariable(opts.variable, opts.anchorType, 5).catch(() => []);
+      throw new Error(`${variable} is not a ${opts.anchorType} in the atlas catalog.${near.length ? ` Did you mean: ${near.map((n) => `${n.variable} (${n.description})`).join("; ")}?` : ""}`);
+    }
+    const m = this.store.create({ ...opts, variable, description: entry.description ?? undefined });
+    this.current = m.id;
+    const seed = this.store.addStep(m, {
+      type: "atlas_seed",
+      title: `Atlas ${opts.anchorType === "phenotype" ? "ExWAS" : "PheWAS"} for ${variable}`,
+      rationale: "Starting point: the published exposome-phenome atlas estimates for the anchor variable (all participants).",
+      prespecified: true,
+      params: { models: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
+    });
+    await startRun(this.store, m, seed, { reason: "initial", wait: true });
+    return { m: this.study(m.id), seed };
+  }
+
+  /** Translate a typed analysis request into step params. */
+  buildParams(m: StudyManifest, type: StepType, p: Record<string, any>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const copy = (k: string) => p[k] !== undefined && p[k] !== null && (out[k] = p[k]);
+    ["models", "series", "targets", "criteria", "extra_covariates", "min_n", "min_n_after", "quantile_breaks", "cores"].forEach(copy);
+    if (typeof out.criteria === "string") {
+      const err = validateCriteria(out.criteria);
+      if (err) throw new Error(`Invalid criteria: ${err}`);
+      if (m.population.criteria && p.combine_with_population !== false) out.criteria = `(${m.population.criteria}) & (${out.criteria})`;
+    }
+    if (p.targets_from) {
+      const src = this.store.getStep(m, p.targets_from.step_id);
+      const rows = loadMeta(this.store, m, src);
+      if (!rows.length) throw new Error(`${src.id} has no results yet; run it before taking targets from it.`);
+      const model = chooseModel(m, rows, p.targets_from.model);
+      const thr = p.targets_from.filter ?? "fdr";
+      const sel = rows.filter((r) => r.model_number === model).filter((r) => (thr === "fdr" ? (r.p_fdr ?? 1) < 0.05 : thr === "bonferroni" ? (r.p_bonferroni ?? 1) < 0.05 : r.p_value < 0.05));
+      const vars = [...new Set(sel.map((r) => (m.anchor.type === "phenotype" ? r.exposure : r.phenotype)))];
+      if (!vars.length) throw new Error(`${src.id} has no ${thr} hits in model ${model} to carry forward.`);
+      out.targets = vars;
+      out.targets_from = { step_id: src.id, model, filter: thr, n: vars.length };
+    }
+    switch (type) {
+      case "scan":
+        break;
+      case "sensitivity":
+        if (!out.extra_covariates && !p.criteria) throw new Error("A sensitivity step needs extra_covariates and/or criteria.");
+        break;
+      case "dose_response":
+        out.quantile = true;
+        if (!out.quantile_breaks) out.quantile_breaks = [0, 0.25, 0.5, 0.75, 1];
+        break;
+      case "vibration":
+        out.models = p.models ?? [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        break;
+      case "stratified": {
+        if (!Array.isArray(p.strata) || p.strata.length < 2) throw new Error("A stratified step needs at least two strata, each {label, criteria}.");
+        for (const s of p.strata) {
+          const err = validateCriteria(String(s.criteria ?? ""));
+          if (err || !s.criteria) throw new Error(`Invalid criteria for stratum ${s.label}: ${err ?? "empty"}`);
+        }
+        out.strata = p.strata;
+        break;
+      }
+      case "replication": {
+        const src = this.store.getStep(m, p.source_step_id);
+        if (!["scan", "sensitivity", "vibration"].includes(src.type)) throw new Error(`Replication splits the cycles of a scan; ${src.id} is a ${src.type} step.`);
+        if (!p.discovery?.length || !p.replication?.length) throw new Error("Replication needs discovery and replication cycle lists, e.g. A-D vs E-J.");
+        const overlap = (p.discovery as string[]).filter((u) => (p.replication as string[]).includes(u));
+        if (overlap.length) throw new Error(`Cycles ${overlap.join(", ")} are in both discovery and replication.`);
+        out.source_step_id = src.id;
+        out.source_step = `${src.id}-${src.slug}`;
+        out.discovery = p.discovery;
+        out.replication = p.replication;
+        out.fdr = p.fdr ?? 0.05;
+        out.replication_alpha = p.replication_alpha ?? 0.05;
+        break;
+      }
+      default:
+        throw new Error(`Unknown analysis type ${type}`);
+    }
+    return out;
+  }
+
+  async addAnalysis(m: StudyManifest, a: { type: StepType; title: string; rationale: string; prespecified: boolean; params: Record<string, any>; run: boolean }) {
+    const params = this.buildParams(m, a.type, a.params);
+    const step = this.store.addStep(m, { type: a.type, title: a.title, rationale: a.rationale, prespecified: a.prespecified, params });
+    if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.type === "replication" });
+    return { m: this.study(m.id), step };
+  }
+
+  // ---------------------------------------------------------------- refresh
+  async refresh(m: StudyManifest, opts: { checkOnly: boolean; force: boolean; log?: (s: string) => void }) {
+    const log = opts.log ?? (() => {});
+    const now = dataFingerprint(this.cfg);
+    const report: Array<{ step: string; type: string; reasons: string[]; action: string; comparison?: ReturnType<typeof compareMeta> }> = [];
+    for (const step of m.steps) {
+      const last = this.store.lastRun(step, "done");
+      if (!last) {
+        report.push({ step: step.id, type: step.type, reasons: [], action: isRunning(step) ? "running" : "never completed; skipped" });
+        continue;
+      }
+      const reasons = changedInputs(step.type, last.data_fingerprint, now).map((k) => `${k} data changed (${last.data_fingerprint[k]?.name ?? "none"} → ${now[k]?.name ?? "none"})`);
+      if (step.type === "replication") {
+        const src = this.store.getStep(m, String(step.params.source_step_id));
+        const srcRun = this.store.lastRun(src, "done");
+        if (srcRun && srcRun.run_id !== last.source_run_id) reasons.push(`source ${src.id} was re-run`);
+      }
+      if (opts.force && !reasons.length) reasons.push("forced");
+      if (!reasons.length) {
+        report.push({ step: step.id, type: step.type, reasons, action: "up to date" });
+        continue;
+      }
+      if (opts.checkOnly) {
+        report.push({ step: step.id, type: step.type, reasons, action: "stale" });
+        continue;
+      }
+      log(`${m.id} ${step.id}: re-running (${reasons.join("; ")})`);
+      const before = loadMeta(this.store, m, step);
+      await startRun(this.store, m, step, { reason: "refresh", wait: true });
+      const status = this.store.lastRun(step)?.status ?? "failed";
+      const after: MetaRow[] = status === "done" ? loadMeta(this.store, m, step) : [];
+      const comparison = before.length && after.length ? compareMeta(m, before, after, chooseModel(m, after)) : undefined;
+      report.push({ step: step.id, type: step.type, reasons, action: status === "done" ? "re-run" : `re-run failed: ${this.store.lastRun(step)?.error ?? "see log.txt"}`, comparison });
+    }
+    if (!opts.checkOnly && report.some((r) => r.action.startsWith("re-run"))) {
+      this.writeChanges(m, report, shortFingerprint(now));
+      this.store.journal(m, "refresh", `Refresh re-ran ${report.filter((r) => r.action === "re-run").map((r) => r.step).join(", ")}.`);
+      this.store.save(m);
+      renderManuscript(this.store, m);
+    }
+    return report;
+  }
+
+  private writeChanges(m: StudyManifest, report: Awaited<ReturnType<Studio["refresh"]>>, fp: string) {
+    const lines = [`## ${nowIso().slice(0, 10)} refresh`, "", `Data: \`${fp}\``, ""];
+    for (const r of report) {
+      if (!r.action.startsWith("re-run")) continue;
+      lines.push(`- **${r.step}** (${r.type}): ${r.action}; ${r.reasons.join("; ")}.`);
+      const c = r.comparison;
+      if (c) {
+        lines.push(`  - FDR hits ${c.fdr_hits_a} → ${c.fdr_hits_b} (${c.gained.length} gained, ${c.lost.length} lost); estimate correlation ${c.correlation?.toFixed(3) ?? "NA"}; largest change ${c.largest_changes[0] ? `${c.largest_changes[0].target} Δ=${c.largest_changes[0].delta.toFixed(3)}` : "none"}.`);
+        if (c.gained.length) lines.push(`  - gained: ${c.gained.map((h) => h.target).join(", ")}`);
+        if (c.lost.length) lines.push(`  - lost: ${c.lost.map((h) => h.target).join(", ")}`);
+      }
+    }
+    const f = path.join(this.store.dir(m.id), "CHANGES.md");
+    const prev = fs.existsSync(f) ? fs.readFileSync(f, "utf8").replace(/^# Changes\n+/, "") : "";
+    fs.writeFileSync(f, `# Changes\n\n${lines.join("\n")}\n\n${prev}`);
+  }
+
+  // ---------------------------------------------------------------- figures
+  async figure(m: StudyManifest, step: Step, opts: { kind: "volcano" | "forest" | "concordance"; model?: number; topN?: number; compareStep?: Step; stratum?: string; byStratum?: boolean }) {
+    const rows = loadMeta(this.store, m, step);
+    if (!rows.length) throw new Error(`${step.id} has no results yet.`);
+    const model = chooseModel(m, rows, opts.model);
+    const name = `${step.id}-${opts.kind}${opts.compareStep ? `-vs-${opts.compareStep.id}` : ""}${opts.stratum ? `-${opts.stratum}` : ""}-m${model}`.replace(/[^A-Za-z0-9_-]/g, "_");
+    const figDir = path.join(this.store.dir(m.id), "figures");
+    fs.mkdirSync(figDir, { recursive: true });
+    const spec = {
+      kind: opts.kind,
+      anchor_type: m.anchor.type,
+      model,
+      top_n: opts.topN ?? 25,
+      label_n: 10,
+      stratum: opts.stratum ?? null,
+      stratum_compare: opts.byStratum ? true : null,
+      output_dir: path.relative(figDir, this.store.outputDir(m, step)),
+      compare_dir: opts.compareStep ? path.relative(figDir, this.store.outputDir(m, opts.compareStep)) : null,
+      compare_label: opts.compareStep ? `${opts.compareStep.id}: ${opts.compareStep.title}` : null,
+      self_label: `${step.id}: ${step.title}`,
+      title: `${m.anchor.description ?? m.anchor.variable}: ${step.title}`,
+      out_base: name,
+    };
+    const specFile = path.join(figDir, `${name}.json`);
+    fs.writeFileSync(specFile, JSON.stringify(spec, null, 2));
+    fs.writeFileSync(path.join(figDir, `${name}.sh`), `#!/bin/sh\n# Re-draw this figure from the step's outputs.\ncd "$(dirname "$0")" && Rscript ../engine/studio_figures.R ${name}.json\n`);
+    const r = await runR(this.cfg, path.join(this.store.dir(m.id), "engine", "studio_figures.R"), [`${name}.json`], figDir);
+    if (r.code !== 0) throw new Error(`Figure failed:\n${r.log.slice(-1500)}`);
+    return { png: path.join(figDir, `${name}.png`), pdf: path.join(figDir, `${name}.pdf`), model };
+  }
+}
+
+export function searchCatalog(cat: CatalogEntry[], query: string, kind?: "phenotype" | "exposure", limit = 15): CatalogEntry[] {
+  const q = query.trim().toLowerCase();
+  const toks = q.split(/[^a-z0-9]+/).filter((t) => t.length > 1);
+  const scored = cat
+    .filter((c) => !kind || c.kind === kind)
+    .map((c) => {
+      const code = c.variable.toLowerCase();
+      const hay = `${c.description ?? ""} ${c.category ?? ""} ${c.subcategory ?? ""}`.toLowerCase();
+      let s = 0;
+      if (code === q) s += 100;
+      else if (code.startsWith(q)) s += 40;
+      for (const t of toks) {
+        if (new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(hay)) s += 10;
+        else if (hay.includes(t)) s += 4;
+      }
+      if (toks.length && toks.every((t) => hay.includes(t))) s += 15;
+      return { c, s: s + Math.min(5, (c.n_partners ?? 0) / 100) };
+    })
+    .filter((x) => x.s >= 4)
+    .sort((a, b) => b.s - a.s);
+  return scored.slice(0, limit).map((x) => x.c);
+}

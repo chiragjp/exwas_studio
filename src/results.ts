@@ -1,0 +1,275 @@
+/**
+ * Reading, summarising and comparing step outputs. Everything here works on
+ * the meta.json tables the R engine writes, so it can be tested without R.
+ */
+import type { Step, StudyManifest, StudyStore } from "./study.js";
+
+export interface MetaRow {
+  phenotype: string;
+  exposure: string;
+  term: string;
+  model_number: number;
+  scenario?: string;
+  estimate: number;
+  std_error: number;
+  p_value: number;
+  i_squared?: number | null;
+  k?: number;
+  n_total?: number | null;
+  n_tests?: number;
+  p_fdr?: number;
+  p_bonferroni?: number;
+  phenotype_desc?: string | null;
+  exposure_desc?: string | null;
+  stratum?: string;
+  [key: string]: unknown;
+}
+
+export interface Hit {
+  target: string;
+  description: string;
+  term: string;
+  estimate: number;
+  std_error: number;
+  ci_low: number;
+  ci_high: number;
+  p_value: number;
+  p_fdr: number | null;
+  i_squared: number | null;
+  k: number | null;
+  n_total: number | null;
+  stratum?: string;
+}
+
+export const targetOf = (m: StudyManifest, r: MetaRow): string => (m.anchor.type === "phenotype" ? r.exposure : r.phenotype);
+export const targetDesc = (m: StudyManifest, r: MetaRow): string =>
+  String((m.anchor.type === "phenotype" ? r.exposure_desc : r.phenotype_desc) ?? "");
+
+export function toHit(m: StudyManifest, r: MetaRow): Hit {
+  return {
+    target: targetOf(m, r),
+    description: targetDesc(m, r),
+    term: r.term,
+    estimate: r.estimate,
+    std_error: r.std_error,
+    ci_low: r.estimate - 1.96 * r.std_error,
+    ci_high: r.estimate + 1.96 * r.std_error,
+    p_value: r.p_value,
+    p_fdr: r.p_fdr ?? null,
+    i_squared: r.i_squared ?? null,
+    k: r.k ?? null,
+    n_total: r.n_total ?? null,
+    ...(r.stratum ? { stratum: r.stratum } : {}),
+  };
+}
+
+export function loadMeta(store: StudyStore, m: StudyManifest, step: Step): MetaRow[] {
+  return (store.readOutput<MetaRow[]>(m, step, "meta") ?? []).map((r) => ({ ...r, model_number: Number(r.model_number) }));
+}
+
+export function modelsIn(rows: MetaRow[]): number[] {
+  return [...new Set(rows.map((r) => r.model_number))].sort((a, b) => a - b);
+}
+
+/** The study's primary model if the step has it, else the first model in the step. */
+export function chooseModel(m: StudyManifest, rows: MetaRow[], requested?: number): number {
+  const models = modelsIn(rows);
+  if (requested !== undefined) return requested;
+  return models.includes(m.primary_model) ? m.primary_model : models[0] ?? m.primary_model;
+}
+
+export interface StepSummary {
+  step: string;
+  type: string;
+  model: number;
+  models_available: number[];
+  n_tests: number;
+  n_fdr05: number;
+  n_bonferroni05: number;
+  n_nominal05: number;
+  top: Hit[];
+  extra?: Record<string, unknown>;
+}
+
+export function summarizeMeta(m: StudyManifest, step: Step, rows: MetaRow[], model?: number, topN = 10): StepSummary {
+  const mod = chooseModel(m, rows, model);
+  const sel = rows.filter((r) => r.model_number === mod).sort((a, b) => a.p_value - b.p_value);
+  return {
+    step: step.id,
+    type: step.type,
+    model: mod,
+    models_available: modelsIn(rows),
+    n_tests: sel.length,
+    n_fdr05: sel.filter((r) => (r.p_fdr ?? 1) < 0.05).length,
+    n_bonferroni05: sel.filter((r) => (r.p_bonferroni ?? 1) < 0.05).length,
+    n_nominal05: sel.filter((r) => r.p_value < 0.05).length,
+    top: sel.slice(0, topN).map((r) => toHit(m, r)),
+  };
+}
+
+export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, model?: number, topN = 10): StepSummary | null {
+  const rows = loadMeta(store, m, step);
+  if (!rows.length && step.type !== "replication") return null;
+  const base = summarizeMeta(m, step, rows, model, topN);
+  if (step.type === "replication") {
+    const rep = (store.readOutput<Record<string, unknown>[]>(m, step, "replication") ?? []).filter((r) => Number(r.model_number) === base.model);
+    const disc = rep.filter((r) => r.discovered === true);
+    const repl = rep.filter((r) => r.replicated === true);
+    base.extra = {
+      n_discovered: disc.length,
+      n_replicated: repl.length,
+      replication_rate: disc.length ? repl.length / disc.length : null,
+      replicated: repl.slice(0, topN).map((r) => ({
+        target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
+        description: m.anchor.type === "phenotype" ? r.exposure_desc : r.phenotype_desc,
+        term: r.term,
+        estimate_discovery: r.estimate_discovery,
+        p_fdr_discovery: r.p_fdr_discovery,
+        estimate_replication: r.estimate_replication,
+        p_value_replication: r.p_value_replication,
+      })),
+    };
+  }
+  if (step.type === "stratified") {
+    const het = (store.readOutput<Record<string, unknown>[]>(m, step, "heterogeneity") ?? []).filter((r) => Number(r.model_number) === base.model);
+    const strata = [...new Set(rows.map((r) => r.stratum).filter(Boolean))];
+    base.extra = {
+      strata,
+      per_stratum: strata.map((s) => {
+        const sr = rows.filter((r) => r.stratum === s && r.model_number === base.model);
+        return { stratum: s, n_tests: sr.length, n_fdr05: sr.filter((r) => (r.p_fdr ?? 1) < 0.05).length };
+      }),
+      n_heterogeneous_fdr05: het.filter((r) => Number(r.p_heterogeneity_fdr) < 0.05).length,
+      most_heterogeneous: het.slice(0, topN),
+    };
+  }
+  if (step.type === "vibration") base.extra = { vibration: vibration(m, rows).slice(0, topN) };
+  return base;
+}
+
+/** Vibration of effects: spread of the estimate across adjustment models. */
+export function vibration(m: StudyManifest, rows: MetaRow[]) {
+  const by = new Map<string, MetaRow[]>();
+  for (const r of rows) {
+    const key = `${targetOf(m, r)}|${r.term}`;
+    by.set(key, [...(by.get(key) ?? []), r]);
+  }
+  return [...by.values()]
+    .filter((rs) => rs.length > 1)
+    .map((rs) => {
+      const est = rs.map((r) => r.estimate);
+      const lp = rs.map((r) => -Math.log10(Math.max(r.p_value, 1e-300)));
+      const pos = est.filter((e) => e > 0).length;
+      return {
+        target: targetOf(m, rs[0]),
+        description: targetDesc(m, rs[0]),
+        term: rs[0].term,
+        n_models: rs.length,
+        estimate_min: Math.min(...est),
+        estimate_max: Math.max(...est),
+        neglog10p_min: Math.min(...lp),
+        neglog10p_max: Math.max(...lp),
+        sign_flip: pos > 0 && pos < est.length,
+      };
+    })
+    .sort((a, b) => Number(b.sign_flip) - Number(a.sign_flip) || b.estimate_max - b.estimate_min - (a.estimate_max - a.estimate_min));
+}
+
+export interface Comparison {
+  n_a: number;
+  n_b: number;
+  n_shared: number;
+  correlation: number | null;
+  sign_agreement: number | null;
+  fdr_hits_a: number;
+  fdr_hits_b: number;
+  fdr_hits_both: number;
+  gained: Hit[];
+  lost: Hit[];
+  largest_changes: Array<{ target: string; description: string; term: string; estimate_a: number; estimate_b: number; delta: number; p_a: number; p_b: number }>;
+}
+
+function pearson(x: number[], y: number[]): number | null {
+  const n = x.length;
+  if (n < 3) return null;
+  const mx = x.reduce((a, b) => a + b, 0) / n;
+  const my = y.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (x[i] - mx) * (y[i] - my);
+    sxx += (x[i] - mx) ** 2;
+    syy += (y[i] - my) ** 2;
+  }
+  return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null;
+}
+
+/** Compare two result tables (two steps, or two runs of one step). */
+export function compareMeta(m: StudyManifest, a: MetaRow[], b: MetaRow[], model: number, fdr = 0.05, topN = 10): Comparison {
+  const key = (r: MetaRow) => `${targetOf(m, r)}|${r.term}|${r.stratum ?? ""}`;
+  const A = new Map(a.filter((r) => r.model_number === model).map((r) => [key(r), r]));
+  const B = new Map(b.filter((r) => r.model_number === model).map((r) => [key(r), r]));
+  const shared = [...A.keys()].filter((k) => B.has(k));
+  const ea = shared.map((k) => A.get(k)!.estimate);
+  const eb = shared.map((k) => B.get(k)!.estimate);
+  const isHit = (r?: MetaRow) => !!r && (r.p_fdr ?? 1) < fdr;
+  const hitsA = [...A.values()].filter(isHit);
+  const hitsB = [...B.values()].filter(isHit);
+  const both = hitsA.filter((r) => isHit(B.get(key(r))));
+  return {
+    n_a: A.size,
+    n_b: B.size,
+    n_shared: shared.length,
+    correlation: pearson(ea, eb),
+    sign_agreement: shared.length ? shared.filter((k) => Math.sign(A.get(k)!.estimate) === Math.sign(B.get(k)!.estimate)).length / shared.length : null,
+    fdr_hits_a: hitsA.length,
+    fdr_hits_b: hitsB.length,
+    fdr_hits_both: both.length,
+    gained: hitsB.filter((r) => !isHit(A.get(key(r)))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => toHit(m, r)),
+    lost: hitsA.filter((r) => !isHit(B.get(key(r)))).sort((x, y) => x.p_value - y.p_value).slice(0, topN).map((r) => toHit(m, r)),
+    largest_changes: shared
+      .map((k) => {
+        const ra = A.get(k)!;
+        const rb = B.get(k)!;
+        return { target: targetOf(m, ra), description: targetDesc(m, ra), term: ra.term, estimate_a: ra.estimate, estimate_b: rb.estimate, delta: rb.estimate - ra.estimate, p_a: ra.p_value, p_b: rb.p_value };
+      })
+      .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta))
+      .slice(0, topN),
+  };
+}
+
+export function filterRows(
+  m: StudyManifest,
+  rows: MetaRow[],
+  opts: { model: number; filter: "fdr" | "bonferroni" | "nominal" | "all"; variables?: string[]; stratum?: string },
+): MetaRow[] {
+  return rows
+    .filter((r) => r.model_number === opts.model)
+    .filter((r) => !opts.stratum || r.stratum === opts.stratum)
+    .filter((r) => !opts.variables?.length || opts.variables.includes(targetOf(m, r)))
+    .filter((r) => {
+      if (opts.filter === "fdr") return (r.p_fdr ?? 1) < 0.05;
+      if (opts.filter === "bonferroni") return (r.p_bonferroni ?? 1) < 0.05;
+      if (opts.filter === "nominal") return r.p_value < 0.05;
+      return true;
+    })
+    .sort((a, b) => a.p_value - b.p_value);
+}
+
+export function fmtNum(x: number | null | undefined, digits = 3): string {
+  if (x === null || x === undefined || !Number.isFinite(x)) return "NA";
+  return x.toFixed(digits);
+}
+
+export function fmtP(p: number | null | undefined): string {
+  if (p === null || p === undefined || !Number.isFinite(p)) return "NA";
+  if (p < 1e-4) return p.toExponential(1).replace("e", "×10^").replace("+", "");
+  return p < 0.001 ? p.toFixed(4) : p.toFixed(3);
+}
+
+export function hitsTableMarkdown(hits: Hit[]): string {
+  const head = "| Variable | Description | Term | β (95% CI) | p | FDR q | I² | k |\n|---|---|---|---|---|---|---|---|";
+  const body = hits
+    .map((h) => `| ${h.target} | ${h.description} | ${h.term} | ${fmtNum(h.estimate)} (${fmtNum(h.ci_low)}, ${fmtNum(h.ci_high)}) | ${fmtP(h.p_value)} | ${fmtP(h.p_fdr)} | ${h.i_squared === null ? "NA" : fmtNum(h.i_squared, 2)} | ${h.k ?? "NA"} |`)
+    .join("\n");
+  return `${head}\n${body}`;
+}

@@ -1,0 +1,35 @@
+{
+  "name": "exwas-studio",
+  "version": "0.1.0",
+  "description": "A focused, reproducible MCP agent for writing ExWAS and PheWAS papers on the exposome-phenome atlas",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "exwas-studio": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js serve",
+    "test": "tsc && node --test dist/test/*.test.js",
+    "test:engine": "Rscript test/engine/run_engine_test.R"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chiragjp/exwas_studio"
+  },
+  "author": "Chirag J. Patel",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.6.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "files": ["dist/", "r/", "README.md"]
+}
