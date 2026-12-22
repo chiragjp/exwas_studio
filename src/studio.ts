@@ -331,11 +331,27 @@ export class Studio {
   }
 
   // ---------------------------------------------------------------- figures
-  async figure(m: StudyManifest, step: Step, opts: { kind: "volcano" | "forest" | "concordance"; model?: number; topN?: number; compareStep?: Step; stratum?: string; byStratum?: boolean }) {
+  async figure(
+    m: StudyManifest,
+    step: Step,
+    opts: {
+      kind: "volcano" | "forest" | "concordance" | "manhattan";
+      model?: number;
+      topN?: number;
+      compareStep?: Step;
+      stratum?: string;
+      byStratum?: boolean;
+      /** manhattan only: x order — by correlation with the top finding, or by atlas category. */
+      order?: "correlation" | "category";
+      /** manhattan only: y axis — significance (default) or the squared standardised estimate. */
+      y?: "neglog10p" | "beta2";
+    },
+  ) {
     const rows = loadMeta(this.store, m, step);
     if (!rows.length) throw new Error(`${step.id} has no results yet.`);
     const model = chooseModel(m, rows, opts.model);
-    const name = `${step.id}-${opts.kind}${opts.compareStep ? `-vs-${opts.compareStep.id}` : ""}${opts.stratum ? `-${opts.stratum}` : ""}-m${model}`.replace(/[^A-Za-z0-9_-]/g, "_");
+    const orderTag = opts.kind === "manhattan" ? `-${opts.order ?? "correlation"}${opts.y === "beta2" ? "-beta2" : ""}` : "";
+    const name = `${step.id}-${opts.kind}${orderTag}${opts.compareStep ? `-vs-${opts.compareStep.id}` : ""}${opts.stratum ? `-${opts.stratum}` : ""}-m${model}`.replace(/[^A-Za-z0-9_-]/g, "_");
     const figDir = path.join(this.store.dir(m.id), "figures");
     fs.mkdirSync(figDir, { recursive: true });
     const spec = {
@@ -346,6 +362,12 @@ export class Studio {
       label_n: 10,
       stratum: opts.stratum ?? null,
       stratum_compare: opts.byStratum ? true : null,
+      order: opts.order ?? null,
+      y: opts.y ?? null,
+      // the Manhattan plot reads individual-level data (correlation order) and
+      // the atlas's variable_domain (category order)
+      nhanes_db: this.cfg.nhanesDb,
+      atlas_db: this.cfg.atlasDb,
       output_dir: path.relative(figDir, this.store.outputDir(m, step)),
       compare_dir: opts.compareStep ? path.relative(figDir, this.store.outputDir(m, opts.compareStep)) : null,
       compare_label: opts.compareStep ? `${opts.compareStep.id}: ${opts.compareStep.title}` : null,

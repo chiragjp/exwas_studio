@@ -352,10 +352,12 @@ export function createServer(cfg: StudioConfig): McpServer {
     "make_figure",
     {
       title: "Make a figure",
-      description: "Draw a publication figure from a step (PNG + PDF in the study's figures/ folder, with the spec to re-draw it): volcano (all associations), forest (top N with 95% CI; by_stratum for stratified steps), concordance (this step vs compare_step_id).",
+      description: "Draw a publication figure from a step (PNG + PDF in the study's figures/ folder, with the spec to re-draw it): volcano (all associations), manhattan (every exposure along the x axis, ordered either by its correlation with the top finding — order 'correlation', which shows whether the hit stands alone or sits in a correlated block — or by atlas exposure category — order 'category'), forest (top N with 95% CI; by_stratum for stratified steps), concordance (this step vs compare_step_id).",
       inputSchema: {
         step_id: z.string(),
-        kind: z.enum(["volcano", "forest", "concordance"]),
+        kind: z.enum(["volcano", "forest", "concordance", "manhattan"]),
+        order: z.enum(["correlation", "category"]).optional().describe("manhattan only: x order (default correlation)"),
+        y: z.enum(["neglog10p", "beta2"]).optional().describe("manhattan only: y axis (default neglog10p)"),
         model: MODEL,
         top_n: z.number().int().min(3).max(60).optional(),
         compare_step_id: z.string().optional(),
@@ -368,7 +370,7 @@ export function createServer(cfg: StudioConfig): McpServer {
       const s = studio.store.getStep(m, a.step_id);
       const cmp = a.compare_step_id ? studio.store.getStep(m, a.compare_step_id) : undefined;
       if (a.kind === "concordance" && !cmp) throw new Error("concordance needs compare_step_id");
-      return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum });
+      return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum, order: a.order, y: a.y });
     }),
   );
 
