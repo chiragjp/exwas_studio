@@ -114,7 +114,13 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   assert.ok(at("LBXBPB").n_pairs! < 6000 * 0.2, "r uses the diabetes sub-population only");
   assert.ok(at("LBXBCD").r2! > at("URXMEP").r2!);
   assert.equal(at("URXMEP").group, "phthalates");
-  for (const g of man.data.groups) assert.ok(man.data.points.filter((p) => p.group === g.group).every((p) => p.x_category >= g.from && p.x_category <= g.to));
+  for (const g of man.data.groups) assert.ok(man.data.points.filter((p) => p.axis_group === g.group).every((p) => p.x_category >= g.from && p.x_category <= g.to));
+  // r must not depend on the current sample-size file, only on what the step used
+  const emptySizes = path.join(tmp, "sizes.csv");
+  fs.writeFileSync(emptySizes, "pvarname,evarname,n,e_table_name,p_table_name\nBMXBMI,LBXPFOA,900,X,Y\n");
+  const other = new Studio({ ...cfg, sampleSizeFile: emptySizes });
+  assert.equal(at("LBXBPB", (await other.manhattan(m, scan, {})).data).r, at("LBXBPB").r);
+  assert.ok((await studio.manhattan(m, m.steps[0], {})).data.n_with_r >= 4, "the atlas seed gets correlations too");
   const led = await studio.manhattan(m, scan, { lead: "LBXCOT", order: "category", rankBy: "r2", draw: true });
   assert.equal(at("LBXCOT", led.data).x_correlation, 1);
   assert.equal(led.data.lead_is_top, false);

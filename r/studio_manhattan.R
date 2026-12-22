@@ -24,7 +24,8 @@ read_rows <- function(f) if (file.exists(f)) tibble::as_tibble(jsonlite::fromJSO
 exposure_group <- function(category, subcategory) {
   g <- ifelse(category %in% "infection", "infection", subcategory)
   g <- ifelse(is.na(g) | g == "", category, g)
-  g <- dplyr::case_when(g == "pyrethoid" ~ "pyrethroid", g %in% c("amine", "amide", "deet") ~ "amine/amide", TRUE ~ g)
+  g <- dplyr::case_when(g == "pyrethoid" ~ "pyrethroid", g %in% c("amine", "amide", "deet") ~ "amine/amide",
+                        g == "hydrocarbons" ~ "hydrocarbon", TRUE ~ g)
   ifelse(is.na(g) | g == "", "uncategorised", g)
 }
 
@@ -47,6 +48,25 @@ partial_r2 <- function(per_unit, target_col) {
     dplyr::summarise(r2 = sum(n * statistic^2 / (statistic^2 + n)) / sum(n), .groups = "drop")
 }
 
+# Which table held each target in each cycle the step estimated it in. Taken from the
+# step's own outputs, not from the sample-size file: that is a setting that may have
+# changed since the step ran, and a target missing from it would lose its correlations.
+target_tables <- function(con, per_unit, samples, target_col, table_col) {
+  if (!nrow(per_unit)) return(tibble(target = character(), series = character(), table = character()))
+  used <- per_unit |> dplyr::distinct(target = .data[[target_col]], series = unit)
+  names <- DBI::dbGetQuery(con, 'SELECT DISTINCT "Variable.Name" AS target, "Data.File.Name" AS "table", "Begin.Year" AS year FROM variable_names_epcf') |>
+    tibble::as_tibble() |> dplyr::filter(target %in% used$target, table %in% DBI::dbListTables(con))
+  recorded <- if (nrow(samples)) samples |> dplyr::distinct(series = unit, table = .data[[table_col]]) else tibble()
+  if (nrow(recorded)) {
+    used |> dplyr::inner_join(names |> dplyr::distinct(target, table), by = "target", relationship = "many-to-many") |>
+      dplyr::semi_join(recorded, by = c("series", "table"))
+  } else {
+    # the atlas seed does not record tables; never the pre-pandemic P_ files (different people)
+    used |> dplyr::mutate(year = SERIES_YEARS[series]) |> dplyr::inner_join(names, by = c("target", "year"), relationship = "many-to-many") |>
+      dplyr::filter(!grepl("^P_", table)) |> dplyr::select(-year)
+  }
+}
+
 read_columns <- function(con, table, vars) {
   vars <- intersect(vars, DBI::dbListFields(con, table))
   if (!length(vars)) return(NULL)
@@ -57,23 +77,26 @@ read_columns <- function(con, table, vars) {
 
 # Spearman r of every target with the lead: within each cycle, among people in the
 # step's population with both measured, then pooled over cycles on Fisher's z scale.
-correlation_with_lead <- function(con, pairs, target_col, table_col, lead, criteria) {
+correlation_with_lead <- function(con, tables, lead, criteria) {
   none <- tibble(target = character(), r = numeric(), n_pairs = integer(), r_cycles = integer())
-  lead_rows <- pairs[pairs[[target_col]] == lead, , drop = FALSE]
-  one_cycle <- function(i) {
-    unit <- lead_rows$series[i]
-    base <- read_columns(con, lead_rows[[table_col]][i], lead)
-    if (is.null(base) || !lead %in% names(base)) return(NULL)
-    base <- base[!is.na(base[[lead]]), , drop = FALSE]
-    need <- criteria_variables(criteria)
+  one_cycle <- function(unit) {
+    here <- tables[tables$series == unit, , drop = FALSE]
+    # a variable can sit in two tables of one cycle: use the fuller one, as the scan does
+    bases <- lapply(here$table[here$target == lead], function(t) {
+      b <- read_columns(con, t, lead)
+      if (is.null(b) || !lead %in% names(b)) NULL else b[!is.na(b[[lead]]), , drop = FALSE]
+    }) |> purrr::compact()
+    if (!length(bases)) return(NULL)
+    base <- bases[[which.max(vapply(bases, nrow, 1L))]]
+    need <- setdiff(criteria_variables(criteria), lead)
     if (length(need)) {
       at <- attach_variables(con, base, unit, need)
       if (is.null(at$tab)) return(NULL)
-      base <- apply_criteria(at$tab, criteria)
+      base <- at$tab
     }
-    here <- pairs[pairs$series == unit, , drop = FALSE]
-    purrr::map_dfr(split(here, here[[table_col]]), function(g) {
-      d <- read_columns(con, g[[table_col]][1], unique(g[[target_col]]))
+    base <- apply_criteria(base, criteria)
+    purrr::map_dfr(split(here, here$table), function(g) {
+      d <- read_columns(con, g$table[1], unique(g$target))
       if (is.null(d)) return(NULL)
       idx <- match(base$SEQN, d$SEQN)
       purrr::map_dfr(setdiff(names(d), "SEQN"), function(v) {
@@ -81,9 +104,9 @@ correlation_with_lead <- function(con, pairs, target_col, table_col, lead, crite
         if (n < 10 || length(unique(y[ok])) < 2 || length(unique(base[[lead]][ok])) < 2) return(NULL)
         tibble(target = v, r = stats::cor(base[[lead]][ok], y[ok], method = "spearman"), n = n)
       })
-    })
+    }) |> (\(x) if (nrow(x)) x |> dplyr::group_by(target) |> dplyr::slice_max(n, n = 1, with_ties = FALSE) |> dplyr::ungroup() else x)()
   }
-  by_cycle <- purrr::map_dfr(seq_len(nrow(lead_rows)), one_cycle)
+  by_cycle <- purrr::map_dfr(unique(tables$series[tables$target == lead]), one_cycle)
   if (!nrow(by_cycle)) return(none)
   by_cycle |> dplyr::mutate(z = atanh(pmin(pmax(r, -0.9999), 0.9999))) |>
     dplyr::group_by(target) |>
@@ -104,20 +127,31 @@ manhattan_data <- function(spec) {
   }
   meta <- pick(read_rows(file.path(out, "meta.json")))
   if (!nrow(meta)) stop("no results for model ", spec$model)
+  per_unit <- pick(read_rows(file.path(out, "per_unit.json")))
+  samples <- read_rows(file.path(out, "samples.json"))
   atlas_db <- Sys.getenv("EXWAS_STUDIO_ATLAS_DB")
   d <- tibble(target = meta[[target_col]], term = meta$term, description = meta[[paste0(target_col, "_desc")]] %or% NA_character_,
               estimate = meta$estimate, std_error = meta$std_error, p = meta$p_value, p_fdr = meta$p_fdr, p_bonferroni = meta$p_bonferroni,
               k = meta$k) |>
     dplyr::filter(is.finite(p)) |>
     dplyr::mutate(logp = -log10(pmax(p, 1e-300))) |>
-    dplyr::left_join(partial_r2(pick(read_rows(file.path(out, "per_unit.json"))), target_col), by = c("target", "term")) |>
+    dplyr::left_join(partial_r2(per_unit, target_col), by = c("target", "term")) |>
     dplyr::left_join(variable_groups(atlas_db, if (pheno) "e" else "p"), by = "target") |>
     dplyr::mutate(group = ifelse(is.na(group), "uncategorised", group))
 
   d$y <- if (spec$rank_by == "r2") d$r2 else d$logp
-  if (all(is.na(d$y))) stop("no R2 for this step: its cycle-level results have no sample sizes")
+  if (all(is.na(d$y))) stop("R2 is not available for this step: its cycle-level results have no sample sizes")
   d <- d |> dplyr::arrange(dplyr::desc(y), dplyr::desc(abs(estimate / std_error)))
-  lead <- spec$lead %or% d$target[1]
+  top <- d
+  if (spec$rank_by == "r2") {
+    # One small cycle can have a large R2 by chance, so the top finding by R2 must be a
+    # finding: FDR < 0.05, estimated in at least 3 cycles if any such variable exists.
+    hits <- d[which(d$p_fdr < 0.05), ]
+    if (nrow(hits)) top <- hits
+    if (any(top$k >= 3, na.rm = TRUE)) top <- top[which(top$k >= 3), ]
+  }
+  top <- top$target[1]
+  lead <- spec$lead %or% top
   if (!lead %in% d$target) stop(lead, " is not in this step's results")
 
   # correlation with the lead
@@ -128,28 +162,41 @@ manhattan_data <- function(spec) {
   }
   con <- DBI::dbConnect(RSQLite::SQLite(), Sys.getenv("EXWAS_STUDIO_NHANES_DB"), flags = RSQLite::SQLITE_RO)
   on.exit(DBI::dbDisconnect(con))
-  pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, unique(d$target), unlist(params$series), params$min_n %or% 500)
-  r <- correlation_with_lead(con, pairs, if (pheno) "evarname" else "pvarname", if (pheno) "e_table_name" else "p_table_name", lead, criteria)
+  tables <- target_tables(con, per_unit, samples, target_col, if (pheno) "e_table" else "p_table")
+  r <- correlation_with_lead(con, tables, lead, criteria)
   d <- d |> dplyr::left_join(r, by = "target") |> dplyr::mutate(r = ifelse(target == lead, 1, r))
 
   # x positions: one per variable (terms of a categorical variable share it). Ties and
   # group members go by code, not by p: sorting by p draws a slope that reads as a trend.
   v <- d |> dplyr::group_by(target) |> dplyr::summarise(r = r[1], group = group[1], .groups = "drop")
   v <- v |> dplyr::arrange(target != lead, is.na(r), dplyr::desc(abs(r)), target) |> dplyr::mutate(x_correlation = dplyr::row_number())
+  # groups too small for a readable axis label share one place at the end
+  v <- v |> dplyr::add_count(group, name = "size") |>
+    dplyr::mutate(axis_group = ifelse(size < ceiling(0.006 * dplyr::n()), "other", group)) |> dplyr::select(-size)
+  d <- d |> dplyr::left_join(v |> dplyr::select(target, axis_group), by = "target")
   # groups as in the atlas paper: by mean R2 of their Bonferroni hits, then the rest
-  grp <- d |> dplyr::group_by(group) |>
+  grp <- d |> dplyr::group_by(axis_group) |>
     dplyr::summarise(hits = sum(p_bonferroni < 0.05, na.rm = TRUE),
                      m = if (hits > 0) mean((if (all(is.na(r2))) logp else r2)[p_bonferroni < 0.05], na.rm = TRUE) else -1, .groups = "drop") |>
-    dplyr::arrange(group == "uncategorised", dplyr::desc(m), group) |> dplyr::mutate(group_order = dplyr::row_number())
-  v <- v |> dplyr::left_join(grp, by = "group") |> dplyr::arrange(group_order, target) |> dplyr::mutate(x_category = dplyr::row_number())
+    dplyr::arrange(axis_group == "uncategorised", axis_group == "other", dplyr::desc(m), axis_group) |> dplyr::mutate(group_order = dplyr::row_number())
+  v <- v |> dplyr::left_join(grp, by = "axis_group") |> dplyr::arrange(group_order, group, target) |> dplyr::mutate(x_category = dplyr::row_number())
   d <- d |> dplyr::left_join(v |> dplyr::select(target, x_correlation, x_category), by = "target")
-  groups <- v |> dplyr::group_by(group, group_order) |> dplyr::summarise(from = min(x_category), to = max(x_category), .groups = "drop") |> dplyr::arrange(group_order)
+  groups <- v |> dplyr::group_by(group = axis_group, group_order) |> dplyr::summarise(from = min(x_category), to = max(x_category), .groups = "drop") |> dplyr::arrange(group_order)
   list(
-    model = spec$model, rank_by = spec$rank_by, lead = lead, lead_is_top = lead == d$target[1], anchor_type = params$anchor_type,
+    model = spec$model, rank_by = spec$rank_by, lead = lead, lead_is_top = lead == top, anchor_type = params$anchor_type,
     n_variables = nrow(v), n_with_r = sum(!is.na(v$r)), criteria = criteria,
     fdr_line = if (any(d$p_fdr < 0.05, na.rm = TRUE)) -log10(max(d$p[which(d$p_fdr < 0.05)])) else NA,
     groups = groups, points = d |> dplyr::select(-y)
   )
+}
+
+# Move labels apart to at least `gap`, keeping their order and staying inside [lo, hi].
+spread <- function(x, gap, lo, hi) {
+  gap <- min(gap, (hi - lo) / max(1, length(x) - 1))
+  for (i in seq_along(x)[-1]) x[i] <- max(x[i], x[i - 1] + gap)
+  x[length(x)] <- min(x[length(x)], hi)
+  for (i in rev(seq_along(x))[-1]) x[i] <- min(x[i], x[i + 1] - gap)
+  x
 }
 
 manhattan_plot <- function(m, spec) {
@@ -185,13 +232,13 @@ manhattan_plot <- function(m, spec) {
     scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0.01, 0.12))) +
     labs(y = if (m$rank_by == "r2") expression("Approximate partial " * R^2) else expression(-log[10](p)), title = spec$title) + base
   if (!by_cor) {
-    p <- p + scale_x_continuous(limits = c(0, n + 1), expand = expansion(mult = c(0.02, 0.02)), breaks = (m$groups$from + m$groups$to) / 2, labels = m$groups$group) +
+    p <- p + scale_x_continuous(limits = c(0, n + 1), expand = expansion(mult = c(0.02, 0.02)), breaks = spread((m$groups$from + m$groups$to) / 2, 0.016 * n, 0, n + 1), labels = m$groups$group) +
       theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1)) +
-      labs(x = NULL, subtitle = paste0("Grouped by ", noun, " category; groups ordered by the mean R-squared of their Bonferroni hits"))
+      labs(x = NULL, subtitle = paste0("Grouped by ", noun, " category; groups ordered by the mean R-squared of their Bonferroni hits", if ("other" %in% m$groups$group) "; the smallest are pooled as other"))
     return(ggplotGrob(p))
   }
   p <- p + xs + theme(axis.text.x = element_blank()) +
-    labs(x = NULL, subtitle = sprintf("Left to right: %s %s, then every other %s by |r| with it", if (m$lead_is_top) "top finding" else "chosen lead", m$lead, noun))
+    labs(x = NULL, subtitle = sprintf("Left to right: %s %s, then every other %s by |r| with it", if (m$lead_is_top) (if (m$rank_by == "r2") "top finding by R-squared" else "top finding") else "chosen lead", m$lead, noun))
   # scale to the correlations present, or weak ones are invisible; the lead's own bar (r = 1) is cut off
   rmax <- min(1, max(0.2, ceiling(10 * max(0, abs(d$r[d$target != m$lead]), na.rm = TRUE)) / 10))
   b <- d |> dplyr::distinct(target, .keep_all = TRUE) |> dplyr::mutate(r = pmax(-rmax, pmin(rmax, r)))

@@ -109,6 +109,8 @@ async function loadStudy() {
 async function loadStep() {
   const s = S.study.steps.find((x) => x.id === $("step").value);
   options($("model"), s.models.map((n) => [n, `${n}. ${MODELS[n] ?? ""}`]), s.models.includes(S.study.primary_model) ? S.study.primary_model : s.models[0]);
+  // the atlas has no per-cycle sample sizes, so no R²
+  const noR2 = s.type === "atlas_seed", r2 = $("rank").querySelector("[data-v=r2]"); r2.disabled = noR2; r2.title = noR2 ? "The atlas step has no per-cycle sample sizes; use a scan step for R²" : ""; if (noR2) S.rank = "p";
   $("stratumBox").hidden = !s.strata.length; options($("stratum"), s.strata.map((x) => [x, x]));
   S.lead = null; S.sel = null; await loadData();
 }
@@ -119,7 +121,7 @@ async function loadData() {
   const clock = setInterval(() => mine === S.req && say(`Computing correlations from the NHANES data… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
   try {
     const d = await api(query()); if (mine !== S.req) return;
-    S.data = d; say(""); draw();
+    S.data = d; say(d.n_with_r <= 1 ? `No other variable was measured in the same people as ${d.lead}, so the correlation order is meaningless here. Choose another lead or the category view.` : "", d.n_with_r <= 1); draw();
   } catch (e) { if (mine === S.req) say(e.message, true); }
   finally { clearInterval(clock); if (mine === S.req) $("chart").style.opacity = 1; }
 }
@@ -146,8 +148,8 @@ function draw() {
   const pts = d.points.filter((p) => val(p) !== null);
   const leadP = d.points.find((p) => p.target === d.lead);
   $("title").textContent = `${S.study.anchor.description ?? S.study.anchor.variable}: ${d.points.filter((p) => sigOf(p) === "hit").length} of ${d.points.length} associations at FDR < 0.05`;
-  $("subtitle").textContent = S.view === "correlation" ? `${d.lead_is_top ? "Top finding" : "Chosen lead"} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.`
-    : S.view === "category" ? `Grouped by nhanespewas category; groups ordered by the mean R² of their Bonferroni hits.` : `Effect size against ${d.rank_by === "r2" ? "R²" : "significance"}.`;
+  $("subtitle").textContent = S.view === "correlation" ? `${d.lead_is_top ? (d.rank_by === "r2" ? "Top finding by R² (FDR < 0.05 and 3+ cycles where possible)" : "Top finding") : "Chosen lead"} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.`
+    : S.view === "category" ? `Grouped by nhanespewas category; groups ordered by the mean R² of their Bonferroni hits${d.groups.some((g) => g.group === "other") ? "; the smallest are pooled as other" : ""}.` : `Effect size against ${d.rank_by === "r2" ? "R²" : "significance"}.`;
   const key1 = (c, t, up = true) => { const s = sv("svg", { width: 12, height: 12 }); s.append(sv("path", { d: mark(6, 6, up, 4.5), style: `fill:var(${c})` })); return el("span", {}, s, t); };
   $("legend").replaceChildren(key1("--hit", "FDR < 0.05"), key1("--nominal", "p < 0.05"), key1("--ns", "not significant"), key1("--ink2", "positive"), key1("--ink2", "negative", false));
 
@@ -197,8 +199,12 @@ function draw() {
     for (const t of ticks(xr[0], xr[1], 8)) text(X(t), T + main + 16, String(+t.toFixed(4)), { "text-anchor": "middle" });
     text((L + W) / 2, T + main + 34, "Association (SD of phenotype per SD of exposure)", { "text-anchor": "middle" });
   } else if (S.view === "category") {
-    let last = -99;
-    for (const g of d.groups) { const x = Math.max((X(g.from) + X(g.to)) / 2, last + 12); last = x; if (x < W - 4) svg.append(sv("text", { transform: `translate(${x + 4},${T + main + 8}) rotate(-90)`, "text-anchor": "end" }, g.group)); }
+    // move labels apart, keeping order and staying inside the plot
+    const lx = d.groups.map((g) => (X(g.from) + X(g.to)) / 2), gap = Math.min(13, (W - L - R) / Math.max(1, lx.length - 1));
+    for (let i = 1; i < lx.length; i++) lx[i] = Math.max(lx[i], lx[i - 1] + gap);
+    lx[lx.length - 1] = Math.min(lx[lx.length - 1], W - R);
+    for (let i = lx.length - 2; i >= 0; i--) lx[i] = Math.min(lx[i], lx[i + 1] - gap);
+    d.groups.forEach((g, i) => svg.append(sv("text", { transform: `translate(${lx[i] + 4},${T + main + 8}) rotate(-90)`, "text-anchor": "end" }, g.group)));
   } else {
     const y0 = T + main + 34, h = 70, mid = y0 + h / 2, seen = new Set();
     // scaled to the correlations present, or weak ones are invisible; the lead's own bar (r = 1) is cut off

@@ -58,9 +58,9 @@ The page lists your studies and draws the volcano and Manhattan plots of any sca
 The **Manhattan plot** (also `make_figure(kind="manhattan")`) has two x-axis orders:
 
 - `correlation`: the top finding (by p, or by R²) is leftmost, and the other variables follow by decreasing |Spearman r| with it. Hits next to the lead may be the same signal; hits far to the right are separate from it. Click any point to put it leftmost instead. r is computed without survey weights, within each cycle, in people of the step's population who have both measurements, then pooled over cycles. NHANES runs many labs in different subsamples, so some pairs share fewer than 100 people; those are shaded at the right with r unknown.
-- `category`: the nhanespewas exposure groups, ordered by the mean R² of their Bonferroni hits, as in the atlas paper's figure.
+- `category`: the nhanespewas exposure groups, ordered by the mean R² of their Bonferroni hits, as in the atlas paper's figure; very small groups are pooled as "other".
 
-R² here is an approximate partial R², t²/(t² + n) averaged over cycles; the survey design effect makes it differ from the atlas's R² difference between models.
+With `rank_by="r2"` the top finding is the largest R² among FDR hits estimated in at least 3 cycles (when there are any), because a single small cycle can have a large R² by chance. R² here is an approximate partial R², t²/(t² + n) averaged over cycles; the survey design effect makes it differ from the atlas's R² difference between models.
 
 ## Tools
 
