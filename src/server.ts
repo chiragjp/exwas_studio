@@ -353,15 +353,18 @@ export function createServer(cfg: StudioConfig): McpServer {
     "make_figure",
     {
       title: "Make a figure",
-      description: "Draw a publication figure from a step (PNG + PDF in the study's figures/ folder, with the spec to re-draw it): volcano (all associations), forest (top N with 95% CI; by_stratum for stratified steps), concordance (this step vs compare_step_id).",
+      description: "Draw a publication figure from a step (PNG + PDF in the study's figures/ folder, with the spec to re-draw it): volcano (all associations), forest (top N with 95% CI; by_stratum for stratified steps), concordance (this step vs compare_step_id), manhattan (every association; order='correlation' puts the top finding leftmost and the rest by |Spearman r| with it, showing which hits may be one signal; order='category' groups by nhanespewas category; rank_by p or approximate partial R²; lead overrides the top finding).",
       inputSchema: {
         step_id: z.string(),
-        kind: z.enum(["volcano", "forest", "concordance"]),
+        kind: z.enum(["volcano", "forest", "concordance", "manhattan"]),
         model: MODEL,
         top_n: z.number().int().min(3).max(60).optional(),
         compare_step_id: z.string().optional(),
         stratum: z.string().optional(),
         by_stratum: z.boolean().optional(),
+        order: z.enum(["correlation", "category"]).optional().describe("manhattan only; default correlation"),
+        rank_by: z.enum(["p", "r2"]).optional().describe("manhattan only: y axis and what makes the top finding; default p"),
+        lead: z.string().optional().describe("manhattan only: variable code to put leftmost instead of the top finding"),
       },
     },
     safe(async (a) => {
@@ -369,6 +372,15 @@ export function createServer(cfg: StudioConfig): McpServer {
       const s = studio.store.getStep(m, a.step_id);
       const cmp = a.compare_step_id ? studio.store.getStep(m, a.compare_step_id) : undefined;
       if (a.kind === "concordance" && !cmp) throw new Error("concordance needs compare_step_id");
+      if (a.kind === "manhattan") {
+        const r = await studio.manhattan(m, s, { model: a.model, order: a.order, rankBy: a.rank_by, lead: a.lead, stratum: a.stratum, topN: a.top_n, draw: true });
+        const near = r.data.points.filter((p) => p.target !== r.data.lead && p.r !== null && (p.p_fdr ?? 1) < 0.05).sort((x, y) => Math.abs(y.r!) - Math.abs(x.r!));
+        return {
+          png: r.png, pdf: r.pdf, data_file: r.data_file, model: r.model, lead: r.data.lead,
+          variables: r.data.n_variables, r_unknown: r.data.n_variables - r.data.n_with_r,
+          fdr_hits_most_correlated_with_lead: near.slice(0, 10).map((p) => ({ variable: p.target, description: p.description, r: p.r, n_pairs: p.n_pairs, p: p.p })),
+        };
+      }
       return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum });
     }),
   );

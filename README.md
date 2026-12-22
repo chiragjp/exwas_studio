@@ -47,6 +47,21 @@ paper_write("results", "Of {{s02.n_tests}} exposures, {{s02.n_fdr}} were associa
 paper_render()                                  → paper/manuscript.md (+ unresolved tokens, rigor gaps)
 ```
 
+## Looking at a scan in the browser
+
+```
+npm run web        # builds, then http://localhost:8787 (or: exwas-studio web --port=9000)
+```
+
+The page lists your studies and draws the volcano and Manhattan plots of any scan. It can start a new study from a phenotype or an exposure, and save a Manhattan plot as PNG + PDF. It listens on this machine only.
+
+The **Manhattan plot** (also `make_figure(kind="manhattan")`) has two x-axis orders:
+
+- `correlation`: the top finding (by p, or by R²) is leftmost, and the other variables follow by decreasing |Spearman r| with it. Hits next to the lead may be the same signal; hits far to the right are separate from it. Click any point to put it leftmost instead. r is computed without survey weights, within each cycle, in people of the step's population who have both measurements, then pooled over cycles. NHANES runs many labs in different subsamples, so some pairs share fewer than 100 people; those are shaded at the right with r unknown.
+- `category`: the nhanespewas exposure groups, ordered by the mean R² of their Bonferroni hits, as in the atlas paper's figure.
+
+R² here is an approximate partial R², t²/(t² + n) averaged over cycles; the survey design effect makes it differ from the atlas's R² difference between models.
+
 ## Tools
 
 | Tool | What it does |
@@ -60,7 +75,7 @@ paper_render()                                  → paper/manuscript.md (+ unres
 | `compare_steps` | Concordance between two steps: correlation, sign agreement, hits gained/lost |
 | `study_upgrade_engine` | Re-pin the current engine after an update (old copy kept; affected steps become stale) |
 | `refresh_data` | Check data fingerprints; re-run stale steps; write `CHANGES.md` |
-| `make_figure` | Volcano, forest (optionally by stratum), concordance; PNG + PDF + a script to re-draw |
+| `make_figure` | Volcano, forest (optionally by stratum), concordance, Manhattan (by correlation with the top finding, or by category); PNG + PDF + a script to re-draw |
 | `paper_methods` | Generate Methods from what actually ran |
 | `paper_write`, `paper_render` | Write sections with tokens; render the manuscript with Table 1, analysis log and rigor checklist |
 | `study_note` | Record interpretations and decisions in the study journal |
