@@ -143,12 +143,15 @@ manhattan_data <- function(spec) {
   if (all(is.na(d$y))) stop("R2 is not available for this step: its cycle-level results have no sample sizes")
   d <- d |> dplyr::arrange(dplyr::desc(y), dplyr::desc(abs(estimate / std_error)))
   top <- d
+  rule <- "top finding"
   if (spec$rank_by == "r2") {
     # One small cycle can have a large R2 by chance, so the top finding by R2 must be a
     # finding: FDR < 0.05, estimated in at least 3 cycles if any such variable exists.
     hits <- d[which(d$p_fdr < 0.05), ]
+    many <- any((if (nrow(hits)) hits else d)$k >= 3, na.rm = TRUE)
     if (nrow(hits)) top <- hits
-    if (any(top$k >= 3, na.rm = TRUE)) top <- top[which(top$k >= 3), ]
+    if (many) top <- top[which(top$k >= 3), ]
+    rule <- paste0("largest R-squared", if (nrow(hits)) " at FDR < 0.05", if (many) " in 3+ cycles")
   }
   top <- top$target[1]
   lead <- spec$lead %or% top
@@ -183,7 +186,7 @@ manhattan_data <- function(spec) {
   d <- d |> dplyr::left_join(v |> dplyr::select(target, x_correlation, x_category), by = "target")
   groups <- v |> dplyr::group_by(group = axis_group, group_order) |> dplyr::summarise(from = min(x_category), to = max(x_category), .groups = "drop") |> dplyr::arrange(group_order)
   list(
-    model = spec$model, rank_by = spec$rank_by, lead = lead, lead_is_top = lead == top, anchor_type = params$anchor_type,
+    model = spec$model, rank_by = spec$rank_by, lead = lead, lead_is_top = lead == top, lead_rule = if (lead == top) rule else "chosen lead", anchor_type = params$anchor_type,
     n_variables = nrow(v), n_with_r = sum(!is.na(v$r)), criteria = criteria,
     fdr_line = if (any(d$p_fdr < 0.05, na.rm = TRUE)) -log10(max(d$p[which(d$p_fdr < 0.05)])) else NA,
     groups = groups, points = d |> dplyr::select(-y)
@@ -238,7 +241,7 @@ manhattan_plot <- function(m, spec) {
     return(ggplotGrob(p))
   }
   p <- p + xs + theme(axis.text.x = element_blank()) +
-    labs(x = NULL, subtitle = sprintf("Left to right: %s %s, then every other %s by |r| with it", if (m$lead_is_top) (if (m$rank_by == "r2") "top finding by R-squared" else "top finding") else "chosen lead", m$lead, noun))
+    labs(x = NULL, subtitle = sprintf("Left to right: %s (%s), then every other %s by |r| with it", m$lead, m$lead_rule, noun))
   # scale to the correlations present, or weak ones are invisible; the lead's own bar (r = 1) is cut off
   rmax <- min(1, max(0.2, ceiling(10 * max(0, abs(d$r[d$target != m$lead]), na.rm = TRUE)) / 10))
   b <- d |> dplyr::distinct(target, .keep_all = TRUE) |> dplyr::mutate(r = pmax(-rmax, pmin(rmax, r)))

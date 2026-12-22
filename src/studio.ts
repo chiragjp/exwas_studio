@@ -51,6 +51,8 @@ export interface ManhattanData {
   rank_by: "p" | "r2";
   lead: string;
   lead_is_top: boolean;
+  /** Why this variable leads, in words. */
+  lead_rule: string;
   anchor_type: AnchorType;
   n_variables: number;
   n_with_r: number;

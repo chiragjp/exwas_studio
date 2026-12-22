@@ -148,7 +148,7 @@ function draw() {
   const pts = d.points.filter((p) => val(p) !== null);
   const leadP = d.points.find((p) => p.target === d.lead);
   $("title").textContent = `${S.study.anchor.description ?? S.study.anchor.variable}: ${d.points.filter((p) => sigOf(p) === "hit").length} of ${d.points.length} associations at FDR < 0.05`;
-  $("subtitle").textContent = S.view === "correlation" ? `${d.lead_is_top ? (d.rank_by === "r2" ? "Top finding by R² (FDR < 0.05 and 3+ cycles where possible)" : "Top finding") : "Chosen lead"} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.`
+  $("subtitle").textContent = S.view === "correlation" ? `${d.lead_rule.replace("R-squared", "R²").replace(/^./, (c) => c.toUpperCase())} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.${d.rank_by === "r2" && d.lead_is_top ? " Higher points miss that rule." : ""}`
     : S.view === "category" ? `Grouped by nhanespewas category; groups ordered by the mean R² of their Bonferroni hits${d.groups.some((g) => g.group === "other") ? "; the smallest are pooled as other" : ""}.` : `Effect size against ${d.rank_by === "r2" ? "R²" : "significance"}.`;
   const key1 = (c, t, up = true) => { const s = sv("svg", { width: 12, height: 12 }); s.append(sv("path", { d: mark(6, 6, up, 4.5), style: `fill:var(${c})` })); return el("span", {}, s, t); };
   $("legend").replaceChildren(key1("--hit", "FDR < 0.05"), key1("--nominal", "p < 0.05"), key1("--ns", "not significant"), key1("--ink2", "positive"), key1("--ink2", "negative", false));
