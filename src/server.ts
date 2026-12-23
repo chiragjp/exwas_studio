@@ -79,6 +79,8 @@ export function studyStatus(studio: Studio, m: StudyManifest) {
 
 export function createServer(cfg: StudioConfig): McpServer {
   const studio = new Studio(cfg);
+  // the web page's chat starts a server per message; it says which study is open
+  if (process.env.EXWAS_STUDIO_OPEN_STUDY) studio.current = process.env.EXWAS_STUDIO_OPEN_STUDY;
   const server = new McpServer({ name: "exwas-studio", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
@@ -384,6 +386,56 @@ export function createServer(cfg: StudioConfig): McpServer {
       return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum });
     }),
   );
+
+  if (process.env.EXWAS_STUDIO_WEB) {
+    server.registerTool(
+      "wait_for_step",
+      {
+        title: "Wait for a step to finish",
+        description: "Block until a background step finishes, then return its headline results (or its error). Returns after 20 minutes at the latest with status running; call it again to keep waiting.",
+        inputSchema: { step_id: z.string() },
+      },
+      safe(async ({ step_id }) => {
+        const until = Date.now() + 20 * 60_000;
+        for (;;) {
+          const m = studio.study();
+          const s = studio.store.getStep(m, step_id);
+          const last = studio.store.lastRun(s);
+          if (last?.status !== "running") return { step: s.id, status: last?.status ?? "not started", error: last?.error, result: last?.status === "done" ? summarizeStep(studio.store, m, s) : undefined };
+          if (Date.now() > until) return { step: s.id, status: "running", progress: logTail(studio.store, m, s, 3) };
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }),
+    );
+    server.registerTool(
+      "show_plot",
+      {
+        title: "Change the plot on the page",
+        description: "Change what the plot on the web page shows. view: correlation (Manhattan, variables ordered by correlation with `lead`), category (Manhattan by nhanespewas category) or volcano. lead: any variable code in the step's results, default the top finding. The step must have results.",
+        inputSchema: {
+          step_id: z.string(),
+          view: z.enum(["correlation", "category", "volcano"]).optional(),
+          lead: z.string().optional(),
+          rank_by: z.enum(["p", "r2"]).optional(),
+          model: MODEL,
+          stratum: z.string().optional().describe("Required for a stratified step"),
+        },
+      },
+      safe((a) => {
+        const m = studio.study();
+        const s = studio.store.getStep(m, a.step_id);
+        const rows = loadMeta(studio.store, m, s);
+        if (!rows.length || ["replication", "evidence", "ranges"].includes(s.type)) throw new Error(`${s.id} (${s.type}) has nothing to plot${studio.store.lastRun(s)?.status === "running" ? " yet; it is still running" : ""}.`);
+        const strata = [...new Set(rows.map((r) => r.stratum).filter(Boolean))];
+        if (strata.length && !strata.includes(a.stratum)) throw new Error(`Choose a stratum: ${strata.join(", ")}`);
+        const model = chooseModel(m, rows, a.model);
+        if (!rows.some((r) => r.model_number === model)) throw new Error(`${s.id} has no model ${model}.`);
+        if (a.lead && !rows.some((r) => r.model_number === model && (m.anchor.type === "phenotype" ? r.exposure : r.phenotype) === a.lead)) throw new Error(`${a.lead} is not in the results of ${s.id}.`);
+        if (a.rank_by === "r2" && s.type === "atlas_seed") throw new Error("The atlas step has no R2; use a scan step.");
+        return { study: m.id, step: s.id, view: a.view ?? "correlation", lead: a.lead ?? null, rank_by: a.rank_by ?? "p", model, stratum: a.stratum ?? null };
+      }),
+    );
+  }
 
   server.registerTool(
     "paper_methods",

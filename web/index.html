@@ -14,7 +14,7 @@
 [hidden] { display:none !important; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 system-ui, sans-serif; }
-header, main { max-width:1280px; margin:0 auto; padding:16px 20px; }
+header, main { max-width:1600px; margin:0 auto; padding:16px 20px; }
 header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:end; padding-bottom:0; }
 h1 { font-size:18px; margin:0; } h2 { font-size:16px; margin:0 0 2px; }
 label { display:grid; gap:3px; font-size:12px; color:var(--ink2); }
@@ -24,6 +24,16 @@ select { max-width:min(340px, 100%); } button { cursor:pointer; } button:disable
 .seg { display:inline-flex; } .seg button { border-radius:0; margin-left:-1px; }
 .seg button:first-child { border-radius:6px 0 0 6px; margin:0; } .seg button:last-child { border-radius:0 6px 6px 0; }
 .seg [aria-pressed=true] { background:var(--ink); color:var(--surface); border-color:var(--ink); }
+main { display:grid; grid-template-columns:minmax(0,1fr) 370px; gap:16px; align-items:start; }
+#chat { position:sticky; top:12px; height:calc(100vh - 104px); min-height:420px; max-height:860px; display:flex; flex-direction:column; margin:0; padding:0; overflow:hidden; }
+#chat > div:first-child { display:flex; justify-content:space-between; align-items:center; padding:12px 14px; border-bottom:1px solid var(--grid); } #chat > div:first-child button { font-size:12px; padding:3px 8px; }
+#log { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:10px; overflow-wrap:anywhere; }
+#log p, #log ul { margin:0 0 7px; } #log ul { padding-left:18px; } #log > :last-child p:last-child { margin-bottom:0; }
+.me { align-self:flex-end; max-width:88%; background:var(--band); border-radius:12px; padding:8px 12px; white-space:pre-wrap; }
+.act { font-size:12px; color:var(--ink2); } .act::before { content:"✓ "; } .act.on::before { content:"… "; } .act.bad::before { content:"✕ "; } .oops { color:var(--pos); }
+.try { text-align:left; font-size:13px; } #ask { display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--grid); align-items:flex-end; }
+#ask textarea { flex:1; min-width:0; font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:7px 9px; resize:none; field-sizing:content; min-height:36px; max-height:150px; }
+@media (max-width:1080px) { main { grid-template-columns:minmax(0,1fr); } #chat { position:static; height:560px; } }
 .row { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:end; margin-bottom:12px; }
 .card { background:var(--surface); border:1px solid var(--grid); border-radius:10px; padding:16px; margin-bottom:16px; }
 .sub { color:var(--ink2); margin:0 0 8px; } .legend { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; color:var(--ink2); }
@@ -57,6 +67,7 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
     <input id="newQ" placeholder="e.g. BMI, cadmium" autocomplete="off"></span></label><div id="found" hidden></div></div>
 </header>
 <main>
+<div>
   <div class="card">
     <div class="row">
       <div class="seg" id="view" role="group" aria-label="Plot">
@@ -77,6 +88,12 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
     <div class="card"><h2>Selected</h2><div id="detail"><p class="sub">Click a point or a row.</p></div></div>
     <div class="card"><h2>All results</h2><div class="scroll"><table><thead><tr><th>Variable</th><th>Estimate</th><th>p</th><th>R²</th><th>r with lead</th></tr></thead><tbody id="rows"></tbody></table></div></div>
   </div>
+</div>
+<section class="card" id="chat" aria-label="Chat">
+  <div><h2>Ask the studio</h2><button id="fresh" hidden>New chat</button></div>
+  <div id="log" aria-live="polite"></div>
+  <form id="ask"><textarea id="msg" rows="1" placeholder="Ask a question about these associations" aria-label="Message"></textarea><button id="send">Send</button></form>
+</section>
 </main>
 <script>
 "use strict";
@@ -104,21 +121,20 @@ async function loadStudies(pick) {
   options($("study"), list.map((s) => [s.id, s.title]), pick);
   await loadStudy();
 }
-async function loadStudy() {
+async function loadStudy(openStep) {
   S.lead = null;
-  S.study = await api("studies/" + esc($("study").value));
+  S.study = await api("studies/" + esc($("study").value)); watch();
   const steps = S.study.steps;
   if (!steps.length) { S.data = null; draw(); options($("step"), []); say("This study has no results to plot yet."); return; }
-  options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]));
+  options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]), openStep);
   await loadStep();
 }
-async function loadStep() {
-  const s = S.study.steps.find((x) => x.id === $("step").value);
-  options($("model"), s.models.map((n) => [n, `${n}. ${MODELS[n] ?? ""}`]), s.models.includes(S.study.primary_model) ? S.study.primary_model : s.models[0]);
+async function loadStep() { setStep(S.study.steps.find((x) => x.id === $("step").value)); S.sel = null; await loadData(); }
+function setStep(s, model, stratum) {
+  options($("model"), s.models.map((n) => [n, `${n}. ${MODELS[n] ?? ""}`]), model ?? (s.models.includes(S.study.primary_model) ? S.study.primary_model : s.models[0]));
   // the atlas has no per-cycle sample sizes, so no R²
   const noR2 = s.type === "atlas_seed", r2 = $("rank").querySelector("[data-v=r2]"); r2.disabled = noR2; r2.title = noR2 ? "The atlas step has no per-cycle sample sizes; use a scan step for R²" : ""; if (noR2) S.rank = "p";
-  $("stratumBox").hidden = !s.strata.length; options($("stratum"), s.strata.map((x) => [x, x]));
-  S.sel = null; await loadData();
+  $("stratumBox").hidden = !s.strata.length; options($("stratum"), s.strata.map((x) => [x, x]), stratum);
 }
 const query = () => `studies/${esc(S.study.id)}/${esc($("step").value)}/manhattan?model=${$("model").value}&rank_by=${S.rank}` + (S.lead ? `&lead=${esc(S.lead)}` : "") + ($("stratumBox").hidden ? "" : `&stratum=${esc($("stratum").value)}`);
 async function loadData(notice = "") {
@@ -254,7 +270,7 @@ function detail() {
 }
 
 for (const [id, k] of [["view", "view"], ["rank", "rank"]]) $(id).addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v || S[k] === v) return; S[k] = v; if (k === "rank") await loadData(); else draw(); }));
-$("study").addEventListener("change", guard(loadStudy)); $("step").addEventListener("change", guard(loadStep));
+$("study").addEventListener("change", guard(() => loadStudy())); $("step").addEventListener("change", guard(loadStep));
 $("model").addEventListener("change", guard(() => loadData())); $("stratum").addEventListener("change", guard(() => loadData()));
 $("reset").addEventListener("click", guard(async () => { S.lead = null; await loadData(); }));
 $("find").addEventListener("input", () => S.data && draw());
@@ -292,6 +308,78 @@ let timer; const search = () => { clearTimeout(timer); timer = setTimeout(guard(
 $("newQ").addEventListener("input", search); $("newKind").addEventListener("change", search);
 document.addEventListener("click", (e) => { if (!e.target.closest(".new")) $("found").hidden = true; });
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => S.data && draw(), 150); });
+
+// ---- chat: runs the studio's tools through Claude Code on this computer
+const DOING = { find_variable: "Looking up variables", study_new: "Starting a study", study_list: "Listing studies", study_open: "Opening the study", study_status: "Checking the study", add_analysis: "Running an analysis", run_step: "Re-running a step", get_results: "Reading results", compare_steps: "Comparing steps", profile_ranges: "Computing exposure ranges", make_figure: "Drawing a figure", study_note: "Adding a note", show_plot: "Changing the plot", wait_for_step: "Waiting for the analysis" };
+const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?"];
+const C = { id: null, sent: false, stop: null, watching: new Map(), timer: 0 };
+const log = $("log"), addLog = (node) => { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; log.append(node); if (low) log.scrollTop = log.scrollHeight; return node; };
+function newChat() {
+  C.stop?.(); C.id = crypto.randomUUID(); C.sent = false; $("fresh").hidden = true;
+  log.replaceChildren(el("p", { class: "sub" }, "Ask a question or name an analysis. The studio plans the analyses, runs them in the open study, and reports what held up and what did not. Results open in the plot as they finish."), ...TRY.map((t) => { const b = el("button", { class: "try" }, t); b.addEventListener("click", () => ask(t)); return b; }));
+}
+// a little Markdown, always as text nodes: paragraphs, bullets, **bold**, `code`
+function inline(node, text) { for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) node.append(/^\*\*.+\*\*$/.test(part) ? el("b", {}, part.slice(2, -2)) : /^`.+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part); return node; }
+function markdown(box, text) {
+  const out = []; let list = null;
+  for (const l of text.split("\n")) { const b = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/); if (b) { if (!list) out.push(list = el("ul")); list.append(inline(el("li"), b[1])); } else { list = l.trim() ? null : list; if (l.trim()) out.push(inline(el("p"), l.replace(/^#+\s*/, ""))); } }
+  box.replaceChildren(...out);
+}
+const pageState = () => ({ study: S.study?.id, step: $("step").value || undefined, view: S.view, rank_by: S.rank, lead: S.data?.lead, model: Number($("model").value) || undefined, stratum: $("stratumBox").hidden ? undefined : $("stratum").value });
+async function openStudy(id, step) {
+  const list = await api("studies"); if (!list.some((x) => x.id === id)) return;
+  if ($("study").value !== id || !S.study) await loadStudies(id); else S.study = await api("studies/" + esc(id));
+  watch(); if (step && S.study.steps.some((x) => x.id === step)) { await loadStudy(step); }
+}
+async function showPlot(p) {
+  if (S.study?.id !== p.study) await loadStudies(p.study); else S.study = await api("studies/" + esc(p.study));
+  const st = S.study.steps.find((x) => x.id === p.step); if (!st) return;
+  options($("step"), S.study.steps.map((x) => [x.id, `${x.id} ${x.title}`]), p.step); setStep(st, p.model, p.stratum);
+  S.view = p.view; S.rank = p.rank_by; S.lead = p.lead; S.sel = p.lead ? p.lead + "|expo" : null; await loadData();
+}
+// steps that run in the background: look every few seconds, open each when it finishes
+function watch() {
+  const now = new Map((S.study.running ?? []).map((s) => [s.id, s])), id = S.study.id;
+  for (const [k, s] of C.watching) if (s.study === id && !now.has(k)) {
+    C.watching.delete(k); const bad = S.study.failed.find((x) => x.id === k), can = S.study.steps.some((x) => x.id === k);
+    addLog(el("div", { class: bad ? "act bad" : "act" }, bad ? `${k} ${s.title} failed: ${bad.error}` : `${k} ${s.title} finished`));
+    if (!bad && can) guard(() => loadStudy(k))();
+  }
+  for (const [k, s] of now) if (!C.watching.has(k)) C.watching.set(k, { ...s, study: id });
+  clearTimeout(C.timer);
+  if (now.size) C.timer = setTimeout(guard(async () => { if (S.study?.id !== id) return; S.study = await api("studies/" + esc(id)); watch(); }), 4000);
+}
+async function ask(text) {
+  text = text.trim(); if (!text || C.stop) return;
+  if (!C.sent) log.replaceChildren(); $("fresh").hidden = false; $("msg").value = "";
+  addLog(el("div", { class: "me" }, text)); log.scrollTop = log.scrollHeight;
+  const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop";
+  let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking"));
+  const oops = (m) => addLog(el("div", { class: "oops" }, m));
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, chat, resume: C.sent, page: pageState() }), signal: stopper.signal });
+    if (!r.ok) throw new Error((await r.json()).error);
+    const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); let buf = "", ended = false;
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += value; const lines = buf.split("\n"); buf = lines.pop();
+      for (const l of lines) { const e = JSON.parse(l);
+        if (C.id !== chat) return;
+        if (e.type === "text") { wait.remove(); C.sent = true; if (!box) { if (!e.text.trim()) continue; box = addLog(el("div")); said = ""; } said += e.text; const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; markdown(box, said); if (low) log.scrollTop = log.scrollHeight; }
+        else if (e.type === "tool") { wait.remove(); C.sent = true; box = null; tools.set(e.id, addLog(el("div", { class: "act on" }, DOING[e.name] ?? e.name))); }
+        else if (e.type === "tool_done") { const t = tools.get(e.id); if (t) { t.className = e.ok ? "act" : "act bad"; if (e.step) t.textContent += ` (${e.step})`; if (!e.ok) t.title = e.error; }
+          try { if (e.plot) await showPlot(e.plot); else if (e.study) await openStudy(e.study); else if (e.step && S.study) await openStudy(S.study.id, e.step); } catch (x) { say(x.message, true); }
+          log.append(wait); }
+        else if (e.type === "done") { ended = true; if (!e.ok) oops(e.error); } }
+    }
+    if (!ended) oops("The reply was cut off. Is the page's server still running?");
+  } catch (e) { if (C.id === chat) e.name === "AbortError" ? addLog(el("div", { class: "act bad" }, "Stopped. Analyses that already started keep running.")) : oops(e.message); }
+  finally { wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; }
+}
+$("ask").addEventListener("submit", (e) => { e.preventDefault(); C.stop ? C.stop() : ask($("msg").value); });
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!C.stop) ask($("msg").value); } });
+$("fresh").addEventListener("click", newChat);
+newChat();
 guard(loadStudies)();
 </script>
 </body>
