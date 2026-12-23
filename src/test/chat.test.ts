@@ -21,6 +21,11 @@ test("stream-json becomes page events", () => {
   assert.deepEqual(read({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi" } } }), [{ type: "text", text: "hi" }]);
   assert.deepEqual(read({ type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "a", name: "mcp__studio__add_analysis", input: {} }] } }), [{ type: "tool", id: "a", name: "add_analysis" }]);
   assert.deepEqual(read({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: '{"step":"s02"}' }] }] } }), [{ type: "tool_done", id: "a", name: "add_analysis", ok: true, step: "s02" }]);
+  const start = { type: "stream_event", event: { type: "message_start" } };
+  assert.deepEqual(read(start), [{ type: "status", text: "Thinking" }]);
+  assert.deepEqual(read(start), []);
+  assert.deepEqual(read({ type: "system", subtype: "api_retry", attempt: 2, max_retries: 10, error_status: 529 }), [{ type: "status", text: "Claude is not answering (error 529); retrying, attempt 2 of 10" }]);
+  assert.deepEqual(read({ type: "assistant", message: { content: [{ type: "tool_use", id: "n", name: "mcp__studio__study_note", input: { text: "Plan" } }] } }), [{ type: "tool", id: "n", name: "study_note", note: "Plan" }]);
   assert.deepEqual(read({ type: "result", subtype: "success", is_error: true, result: "Not logged in" }), [{ type: "done", ok: false, error: "Not logged in" }]);
 });
 

@@ -30,7 +30,7 @@ main { display:grid; grid-template-columns:minmax(0,1fr) 370px; gap:16px; align-
 #log { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:10px; overflow-wrap:anywhere; }
 #log p, #log ul { margin:0 0 7px; } #log ul { padding-left:18px; } #log > :last-child p:last-child { margin-bottom:0; }
 .me { align-self:flex-end; max-width:88%; background:var(--band); border-radius:12px; padding:8px 12px; white-space:pre-wrap; }
-.act { font-size:12px; color:var(--ink2); } .act::before { content:"✓ "; } .act.on::before { content:"… "; } .act.bad::before { content:"✕ "; } .oops { color:var(--pos); }
+.act { font-size:12px; color:var(--ink2); } .act::before { content:"✓ "; } .act.on::before { content:"… "; } .act.bad::before { content:"✕ "; } .note { border-left:3px solid var(--axis); padding:2px 0 2px 10px; font-size:13px; white-space:pre-wrap; } .oops { color:var(--pos); }
 .try { text-align:left; font-size:13px; } #ask { display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--grid); align-items:flex-end; }
 #ask textarea { flex:1; min-width:0; font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:7px 9px; resize:none; field-sizing:content; min-height:36px; max-height:150px; }
 @media (max-width:1080px) { main { grid-template-columns:minmax(0,1fr); } #chat { position:static; height:560px; } }
@@ -354,7 +354,13 @@ async function ask(text) {
   if (!C.sent) log.replaceChildren(); $("fresh").hidden = false; $("msg").value = "";
   addLog(el("div", { class: "me" }, text)); log.scrollTop = log.scrollHeight;
   const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop";
-  let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking"));
+  let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking")), doing = "Thinking", last = Date.now();
+  // always say what is going on and for how long
+  const clock = setInterval(() => {
+    const s = Math.round((Date.now() - last) / 1000), t = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`, busy = [...tools.values()].some((x) => x.className === "act on");
+    if (!wait.isConnected) addLog(wait);
+    wait.textContent = `${doing}${s > 4 ? ` (${t})` : ""}${s > 120 && !busy ? ". This is unusually long; you can press Stop and send the message again." : ""}`;
+  }, 1000);
   const oops = (m) => addLog(el("div", { class: "oops" }, m));
   try {
     const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, chat, resume: C.sent, page: pageState() }), signal: stopper.signal });
@@ -365,16 +371,18 @@ async function ask(text) {
       buf += value; const lines = buf.split("\n"); buf = lines.pop();
       for (const l of lines) { const e = JSON.parse(l);
         if (C.id !== chat) return;
-        if (e.type === "text") { wait.remove(); C.sent = true; if (!box) { if (!e.text.trim()) continue; box = addLog(el("div")); said = ""; } said += e.text; const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; markdown(box, said); if (low) log.scrollTop = log.scrollHeight; }
-        else if (e.type === "tool") { wait.remove(); C.sent = true; box = null; tools.set(e.id, addLog(el("div", { class: "act on" }, DOING[e.name] ?? e.name))); }
+        last = Date.now();
+        if (e.type === "status") { doing = e.text; C.sent = true; }
+        else if (e.type === "text") { doing = "Writing"; wait.remove(); C.sent = true; if (!box) { if (!e.text.trim()) continue; box = addLog(el("div")); said = ""; } said += e.text; const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; markdown(box, said); if (low) log.scrollTop = log.scrollHeight; }
+        else if (e.type === "tool") { wait.remove(); C.sent = true; box = null; doing = "Working"; if (e.note) addLog(el("div", { class: "note" }, e.note)); tools.set(e.id, addLog(el("div", { class: "act on" }, DOING[e.name] ?? e.name))); }
         else if (e.type === "tool_done") { const t = tools.get(e.id); if (t) { t.className = e.ok ? "act" : "act bad"; if (e.step) t.textContent += ` (${e.step})`; if (!e.ok) t.title = e.error; }
           try { if (e.plot) await showPlot(e.plot); else if (e.study) await openStudy(e.study); else if (e.step && S.study) await openStudy(S.study.id, e.step); } catch (x) { say(x.message, true); }
-          log.append(wait); }
+          doing = "Thinking"; last = Date.now(); addLog(wait); }
         else if (e.type === "done") { ended = true; if (!e.ok) oops(e.error); } }
     }
     if (!ended) oops("The reply was cut off. Is the page's server still running?");
   } catch (e) { if (C.id === chat) e.name === "AbortError" ? addLog(el("div", { class: "act bad" }, "Stopped. Analyses that already started keep running.")) : oops(e.message); }
-  finally { wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; }
+  finally { clearInterval(clock); wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; }
 }
 $("ask").addEventListener("submit", (e) => { e.preventDefault(); C.stop ? C.stop() : ask($("msg").value); });
 $("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!C.stop) ask($("msg").value); } });

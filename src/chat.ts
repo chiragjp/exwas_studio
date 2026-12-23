@@ -24,7 +24,7 @@ A direct request ("repeat this in women", "order by lead"): do exactly that, the
 
 A question ("is the cadmium finding real?", "what explains this?"): work as an agent.
 1. Look first: study_status and get_results. Reuse finished steps instead of repeating them.
-2. Plan the 2 to 5 analyses that could change the answer, including at least one that could prove the finding wrong: replication across cycles, stratification, extra covariates, dose-response, other adjustment models, or the published evidence. Say the plan in one short list and record it with study_note before you run anything. Do not wait for approval.
+2. Plan the 2 to 5 analyses that could change the answer, including at least one that could prove the finding wrong: replication across cycles, stratification, extra covariates, dose-response, other adjustment models, or the published evidence. Say the plan in one short list and record it with study_note before you run anything; the page shows your notes to the user. Do not wait for approval.
 3. Run them with add_analysis; start independent steps together. Use wait_for_step for steps that run in the background, and never poll study_status.
 4. After each result decide what follows from it: go on, change the plan (say why, and record it with study_note), or stop because the question is answered. Run at most 6 steps for one message, then report and say what you would do next.
 5. Report the answer first, then the evidence for and against it, then what is still open. List every analysis you ran, also those that found nothing or failed. Do not keep searching until something is significant, and never present the best of several tries as if it were the only one.
@@ -33,6 +33,7 @@ Rules
 - Do not ask permission. Ask a question only when the request could mean clearly different analyses.
 - Look up codes with find_variable; never guess an NHANES code.
 - Set prespecified to false unless the user says the analysis was planned before seeing results.
+- To look up the literature for one variable, run evidence on a step that holds only that variable, with filter "all"; on a full scan it looks up every hit.
 - Whether hits are one signal: make_figure(kind "manhattan", lead) returns the FDR hits most correlated with a lead; sensitivity steps with extra_covariates test it further.
 - Use show_plot when a different plot helps the user see the point: another step, order by a variable, category view or volcano. The page opens a finished step by itself.
 - Every number must come from a tool result; name the step, e.g. (s03). Say "associated with", never causal language. Point out what weakens a finding: few cycles, high I2, not significant after FDR.
@@ -50,7 +51,10 @@ export interface PageState {
 
 export type ChatEvent =
   | { type: "text"; text: string }
-  | { type: "tool"; id: string; name: string }
+  /** What Claude is doing between visible events, so a long pause is never unexplained. */
+  | { type: "status"; text: string }
+  /** `note` is the text of a study_note call: the plan, which the user should see. */
+  | { type: "tool"; id: string; name: string; note?: string }
   | { type: "tool_done"; id: string; name: string; ok: boolean; error?: string; study?: string; step?: string; plot?: Record<string, unknown> }
   | { type: "done"; ok: boolean; error?: string };
 
@@ -81,6 +85,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 export class StreamReader {
   private names = new Map<string, { name: string; input: Record<string, unknown> }>();
   private streamed = false;
+  private phase = "";
   finished = false;
 
   read(line: string): ChatEvent[] {
@@ -93,17 +98,23 @@ export class StreamReader {
     const out: ChatEvent[] = [];
     if (m.type === "stream_event") {
       const e = m.event;
+      const phase = e?.type === "message_start" ? "Thinking" : e?.type === "content_block_start" && e.content_block?.type === "tool_use" ? "Preparing the next step" : "";
+      if (phase && phase !== this.phase) out.push({ type: "status", text: (this.phase = phase) });
       if (e?.type === "content_block_start" && e.content_block?.type === "text" && this.streamed) out.push({ type: "text", text: "\n\n" });
       if (e?.type === "content_block_delta" && e.delta?.type === "text_delta") {
         this.streamed = true;
         out.push({ type: "text", text: e.delta.text });
       }
+    } else if (m.type === "system" && m.subtype === "api_retry") {
+      this.phase = "";
+      out.push({ type: "status", text: `Claude is not answering${m.error_status ? ` (error ${m.error_status})` : ""}; retrying${m.attempt ? `, attempt ${m.attempt}${m.max_retries ? ` of ${m.max_retries}` : ""}` : ""}` });
     } else if (m.type === "assistant") {
       for (const b of m.message?.content ?? []) {
         if (b.type !== "tool_use") continue;
         const name = String(b.name).replace(`mcp__${SERVER}__`, "");
         this.names.set(b.id, { name, input: b.input ?? {} });
-        out.push({ type: "tool", id: b.id, name });
+        this.phase = "";
+        out.push({ type: "tool", id: b.id, name, ...(name === "study_note" && typeof b.input?.text === "string" ? { note: b.input.text } : {}) });
       }
     } else if (m.type === "user") {
       for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
@@ -166,6 +177,8 @@ export function runChat(cfg: StudioConfig, opts: { message: string; chat: string
   ];
   fs.mkdirSync(cfg.studiesDir, { recursive: true });
   const child = spawn(claude, args, { cwd: cfg.studiesDir, env: { ...cleanEnv(), MCP_TOOL_TIMEOUT: "1800000" }, stdio: ["pipe", "pipe", "pipe"] });
+  // a Mac that goes to sleep would freeze the agent halfway
+  if (process.platform === "darwin" && child.pid) spawn("/usr/bin/caffeinate", ["-i", "-w", String(child.pid)], { stdio: "ignore" }).on("error", () => {});
   const reader = new StreamReader();
   let buf = "", err = "", over = false;
   const finish = (e: ChatEvent) => {
