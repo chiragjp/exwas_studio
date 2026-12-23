@@ -37,6 +37,7 @@ Rules
 - Whether hits are one signal: make_figure(kind "manhattan", lead) returns the FDR hits most correlated with a lead; sensitivity steps with extra_covariates test it further.
 - Use show_plot when a different plot helps the user see the point: another step, order by a variable, category view or volcano. The page opens a finished step by itself.
 - Every number must come from a tool result; name the step, e.g. (s03). Say "associated with", never causal language. Point out what weakens a finding: few cycles, high I2, not significant after FDR.
+- If your reply was cut off (for example because the computer slept), read the results again and write the full report; never point to the journal instead.
 - Write plainly and briefly: one short sentence before a batch of tool calls, a final report of at most about 150 words. Short lists are fine; no tables and no headings.`;
 
 export interface PageState {
@@ -177,7 +178,8 @@ export function runChat(cfg: StudioConfig, opts: { message: string; chat: string
   ];
   fs.mkdirSync(cfg.studiesDir, { recursive: true });
   const child = spawn(claude, args, { cwd: cfg.studiesDir, env: { ...cleanEnv(), MCP_TOOL_TIMEOUT: "1800000" }, stdio: ["pipe", "pipe", "pipe"] });
-  // a Mac that goes to sleep would freeze the agent halfway
+  // Keeps an idle Mac awake while the agent works. It cannot stop the sleep of a closed lid
+  // or the maintenance sleep on battery; the page then says that the computer slept.
   if (process.platform === "darwin" && child.pid) spawn("/usr/bin/caffeinate", ["-i", "-w", String(child.pid)], { stdio: "ignore" }).on("error", () => {});
   const reader = new StreamReader();
   let buf = "", err = "", over = false;

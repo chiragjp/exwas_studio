@@ -356,7 +356,11 @@ async function ask(text) {
   const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop";
   let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking")), doing = "Thinking", last = Date.now();
   // always say what is going on and for how long
+  let tick = Date.now();
   const clock = setInterval(() => {
+    // a timer that jumps means the computer slept (browsers slow hidden tabs to about one tick a minute)
+    const gap = Date.now() - tick; tick = Date.now();
+    if (gap > 100_000) { last = tick; addLog(el("div", { class: "act bad" }, `The computer slept for ${Math.round(gap / 60000)} min, which paused the agent. Plug it in and keep the lid open for long runs.`)); }
     const s = Math.round((Date.now() - last) / 1000), t = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`, busy = [...tools.values()].some((x) => x.className === "act on");
     if (!wait.isConnected) addLog(wait);
     wait.textContent = `${doing}${s > 4 ? ` (${t})` : ""}${s > 120 && !busy ? ". This is unusually long; you can press Stop and send the message again." : ""}`;
