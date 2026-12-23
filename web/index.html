@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>exwas-studio</title>
+<style>
+:root { color-scheme: light dark;
+  --surface:#fff; --page:#f9f9f9; --ink:#191919; --ink2:#666; --grid:#e7e7e7; --axis:#c2c2c2; --band:#f3f3f3;
+  --hit:#257de0; --nominal:#84b9f3; --ns:#b9b9b9; --pos:#ec4647; --neg:#257de0; --mid:#dcdcdc; }
+@media (prefers-color-scheme: dark) { :root {
+  --surface:#191919; --page:#0b0b0b; --ink:#efefef; --ink2:#9c9c9c; --grid:#303030; --axis:#474747; --band:#222;
+  --hit:#338ced; --nominal:#1757ac; --ns:#5c5c5c; --pos:#eb6263; --neg:#338ced; --mid:#444; } }
+[hidden] { display:none !important; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 system-ui, sans-serif; }
+header, main { max-width:1600px; margin:0 auto; padding:16px 20px; }
+header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:end; padding-bottom:0; }
+h1 { font-size:18px; margin:0; } h2 { font-size:16px; margin:0 0 2px; }
+label { display:grid; gap:3px; font-size:12px; color:var(--ink2); }
+select, input, button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:6px 9px; }
+select { max-width:min(340px, 100%); } button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+:focus-visible { outline:2px solid var(--hit); outline-offset:1px; }
+.seg { display:inline-flex; } .seg button { border-radius:0; margin-left:-1px; }
+.seg button:first-child { border-radius:6px 0 0 6px; margin:0; } .seg button:last-child { border-radius:0 6px 6px 0; }
+.seg [aria-pressed=true] { background:var(--ink); color:var(--surface); border-color:var(--ink); }
+main { display:grid; grid-template-columns:minmax(0,1fr) 370px; gap:16px; align-items:start; }
+#chat { position:sticky; top:12px; height:calc(100vh - 104px); min-height:420px; max-height:860px; display:flex; flex-direction:column; margin:0; padding:0; overflow:hidden; }
+#chat > div:first-child { display:flex; justify-content:space-between; align-items:center; padding:12px 14px; border-bottom:1px solid var(--grid); } #chat > div:first-child button { font-size:12px; padding:3px 8px; }
+#log { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:10px; overflow-wrap:anywhere; }
+#log p, #log ul { margin:0 0 7px; } #log ul { padding-left:18px; } #log > :last-child p:last-child { margin-bottom:0; }
+.me { align-self:flex-end; max-width:88%; background:var(--band); border-radius:12px; padding:8px 12px; white-space:pre-wrap; }
+.act { font-size:12px; color:var(--ink2); } .act::before { content:"✓ "; } .act.on::before { content:"… "; } .act.bad::before { content:"✕ "; } .note { border-left:3px solid var(--axis); padding:2px 0 2px 10px; font-size:13px; white-space:pre-wrap; } .oops { color:var(--pos); }
+.try { text-align:left; font-size:13px; } #ask { display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--grid); align-items:flex-end; }
+#ask textarea { flex:1; min-width:0; font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:7px 9px; resize:none; field-sizing:content; min-height:36px; max-height:150px; }
+@media (max-width:1080px) { main { grid-template-columns:minmax(0,1fr); } #chat { position:static; height:560px; } }
+.row { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:end; margin-bottom:12px; }
+.card { background:var(--surface); border:1px solid var(--grid); border-radius:10px; padding:16px; margin-bottom:16px; }
+.sub { color:var(--ink2); margin:0 0 8px; } .legend { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; color:var(--ink2); }
+.legend svg { vertical-align:-2px; margin-right:5px; }
+#chart { position:relative; min-height:200px; } #chart svg { display:block; width:100%; height:auto; }
+#chart text { fill:var(--ink2); font-size:11px; } #chart text.lab { fill:var(--ink); }
+#tip { position:absolute; pointer-events:none; background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:7px 10px; font-size:12px; max-width:290px; box-shadow:0 3px 12px #0003; display:none; z-index:2; }
+#status { color:var(--ink2); min-height:1.45em; } #status.err { color:var(--pos); white-space:pre-wrap; }
+.cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; } @media (max-width:860px) { .cols { grid-template-columns:minmax(0,1fr); } }
+.scroll { max-height:380px; overflow:auto; }
+table { border-collapse:collapse; width:100%; font-size:12.5px; font-variant-numeric:tabular-nums; }
+th, td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--grid); white-space:nowrap; } th { position:sticky; top:0; background:var(--surface); color:var(--ink2); font-weight:500; }
+th:first-child, td:first-child { text-align:left; white-space:normal; min-width:190px; } tbody tr { cursor:pointer; } tbody tr:hover, tr.on { background:var(--band); }
+#found { position:absolute; z-index:3; background:var(--surface); border:1px solid var(--axis); border-radius:6px; width:360px; max-width:90vw; top:100%; right:0; }
+#found button { display:block; width:100%; text-align:left; border:0; border-radius:0; }
+.pick { position:relative; } #lead { width:290px; max-width:80vw; }
+#leads { position:absolute; z-index:3; top:100%; left:0; width:440px; max-width:90vw; max-height:340px; overflow:auto; background:var(--surface); border:1px solid var(--axis); border-radius:6px; box-shadow:0 3px 12px #0003; }
+#leads div { display:flex; justify-content:space-between; gap:12px; padding:6px 10px; cursor:pointer; } #leads div[aria-selected=true], #leads div:hover { background:var(--band); } #leads small { color:var(--ink2); white-space:nowrap; } #leads p { margin:0; padding:6px 10px; color:var(--ink2); }
+.new { position:relative; margin-left:auto; } code { font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>exwas-studio</h1>
+  <label>Study <select id="study"></select></label>
+  <label>Step <select id="step"></select></label>
+  <label id="stratumBox" hidden>Stratum <select id="stratum"></select></label>
+  <label>Adjustment <select id="model"></select></label>
+  <div class="new"><label>Start from another variable
+    <span><select id="newKind" aria-label="Kind"><option value="phenotype">Phenotype</option><option value="exposure">Exposure</option></select>
+    <input id="newQ" placeholder="e.g. BMI, cadmium" autocomplete="off"></span></label><div id="found" hidden></div></div>
+</header>
+<main>
+<div>
+  <div class="card">
+    <div class="row">
+      <div class="seg" id="view" role="group" aria-label="Plot">
+        <button data-v="correlation">Manhattan by correlation</button><button data-v="category">Manhattan by category</button><button data-v="volcano">Volcano</button></div>
+      <div class="seg" id="rank" role="group" aria-label="Y axis"><button data-v="p">−log10(p)</button><button data-v="r2">R²</button></div>
+      <div class="pick"><label>Order by correlation with
+        <input id="lead" role="combobox" aria-expanded="false" aria-controls="leads" aria-autocomplete="list" placeholder="Search any variable" autocomplete="off"></label><div id="leads" role="listbox" hidden></div></div>
+      <input id="find" type="search" placeholder="Highlight by name or code" aria-label="Highlight by name or code">
+      <button id="reset" hidden>Back to the top finding</button>
+      <button id="save" style="margin-left:auto">Save PNG + PDF</button>
+    </div>
+    <h2 id="title"></h2><p class="sub" id="subtitle"></p>
+    <div class="legend" id="legend"></div>
+    <div id="chart"><div id="tip" role="status"></div></div>
+    <div id="status" aria-live="polite"></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h2>Selected</h2><div id="detail"><p class="sub">Click a point or a row.</p></div></div>
+    <div class="card"><h2>All results</h2><div class="scroll"><table><thead><tr><th>Variable</th><th>Estimate</th><th>p</th><th>R²</th><th>r with lead</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+  </div>
+</div>
+<section class="card" id="chat" aria-label="Chat">
+  <div><h2>Ask the studio</h2><button id="fresh" hidden>New chat</button></div>
+  <div id="log" aria-live="polite"></div>
+  <form id="ask"><textarea id="msg" rows="1" placeholder="Ask a question about these associations" aria-label="Message"></textarea><button id="send">Send</button></form>
+</section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const MODELS = { 1: "Unadjusted", 2: "Age, sex, ethnicity, income, education", 3: "Age, sex", 4: "Age", 5: "Sex", 6: "Age, sex, ethnicity", 7: "Age, sex, income, education", 8: "Income, education", 9: "Ethnicity" };
+const S = { view: "correlation", rank: "p", lead: null, study: null, data: null, sel: null, req: 0 };
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const k in attrs) k === "onclick" ? e.addEventListener("click", attrs[k]) : e.setAttribute(k, attrs[k]); e.append(...kids); return e; };
+const sv = (tag, attrs = {}, text) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text !== undefined) e.textContent = text; return e; };
+const f = (x, d = 2) => (x === null || x === undefined ? "–" : Number(x).toFixed(d));
+const fp = (p) => (p === null || p === undefined ? "–" : p === 0 ? "<1e-300" : p < 0.001 ? p.toExponential(1) : p.toFixed(3));
+const fr2 = (r) => (r === null || r === undefined ? "–" : r < 0.0005 ? "<0.1%" : (100 * r).toFixed(1) + "%");
+const nameOf = (p) => (p.description || p.target) + (p.term !== "expo" ? ` [${p.term.replace(/^expo/, "")}]` : "");
+const key = (p) => p.target + "|" + p.term;
+const esc = (s) => encodeURIComponent(s);
+async function api(url, method = "GET") {
+  const r = await fetch("/api/" + url, { method }); const j = await r.json();
+  if (!r.ok) throw new Error(j.error); return j;
+}
+function say(msg, err = false) { $("status").textContent = msg; $("status").className = err ? "err" : ""; }
+function options(sel, items, value) { sel.replaceChildren(...items.map(([v, t]) => el("option", { value: v }, t))); if (value !== undefined && items.some(([v]) => String(v) === String(value))) sel.value = value; }
+
+async function loadStudies(pick) {
+  const list = (await api("studies")).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  if (!list.length) { say("No studies yet. Start one from a phenotype or an exposure, top right."); return; }
+  options($("study"), list.map((s) => [s.id, s.title]), pick);
+  await loadStudy();
+}
+async function loadStudy(openStep) {
+  S.lead = null;
+  S.study = await api("studies/" + esc($("study").value)); watch();
+  const steps = S.study.steps;
+  if (!steps.length) { S.data = null; draw(); options($("step"), []); say("This study has no results to plot yet."); return; }
+  options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]), openStep);
+  await loadStep();
+}
+async function loadStep() { setStep(S.study.steps.find((x) => x.id === $("step").value)); S.sel = null; await loadData(); }
+function setStep(s, model, stratum) {
+  options($("model"), s.models.map((n) => [n, `${n}. ${MODELS[n] ?? ""}`]), model ?? (s.models.includes(S.study.primary_model) ? S.study.primary_model : s.models[0]));
+  // the atlas has no per-cycle sample sizes, so no R²
+  const noR2 = s.type === "atlas_seed", r2 = $("rank").querySelector("[data-v=r2]"); r2.disabled = noR2; r2.title = noR2 ? "The atlas step has no per-cycle sample sizes; use a scan step for R²" : ""; if (noR2) S.rank = "p";
+  $("stratumBox").hidden = !s.strata.length; options($("stratum"), s.strata.map((x) => [x, x]), stratum);
+}
+const query = () => `studies/${esc(S.study.id)}/${esc($("step").value)}/manhattan?model=${$("model").value}&rank_by=${S.rank}` + (S.lead ? `&lead=${esc(S.lead)}` : "") + ($("stratumBox").hidden ? "" : `&stratum=${esc($("stratum").value)}`);
+async function loadData(notice = "") {
+  const mine = ++S.req; const t0 = Date.now();
+  $("chart").style.opacity = 0.45; say("Computing correlations from the NHANES data…");
+  const clock = setInterval(() => mine === S.req && say(`Computing correlations from the NHANES data… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
+  try {
+    const d = await api(query()); if (mine !== S.req) return;
+    S.data = d; say(d.n_with_r <= 1 ? `${notice}No other variable was measured in the same people as ${d.lead}, so the correlation order is meaningless here. Choose another lead or the category view.` : notice, d.n_with_r <= 1); draw();
+  } catch (e) {
+    if (mine !== S.req) return;
+    // a lead chosen in one step may have no result in the next
+    if (S.lead && /is not in this step's results/.test(e.message)) { const gone = S.lead; S.lead = null; return await loadData(`${gone} has no result here, so the plot is back to the top finding. `); }
+    say(e.message, true);
+  }
+  finally { clearInterval(clock); if (mine === S.req) $("chart").style.opacity = 1; }
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message, true); } };
+
+function ticks(lo, hi, n = 5) {
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= raw), out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(Math.abs(v) < 1e-12 ? 0 : v);
+  return out;
+}
+const sigOf = (p) => (p.p_fdr !== null && p.p_fdr < 0.05 ? "hit" : p.p < 0.05 ? "nominal" : "ns");
+function mark(x, y, up, r) { const h = r * 1.15; return up ? `M${x},${y - h}L${x + r},${y + r * .75}L${x - r},${y + r * .75}Z` : `M${x},${y + h}L${x + r},${y - r * .75}L${x - r},${y - r * .75}Z`; }
+function mix(r) { return `color-mix(in oklab, var(${r >= 0 ? "--pos" : "--neg"}) ${Math.round(Math.min(1, Math.abs(r)) * 100)}%, var(--mid))`; }
+
+function draw() {
+  for (const b of $("view").children) b.setAttribute("aria-pressed", b.dataset.v === S.view);
+  for (const b of $("rank").children) b.setAttribute("aria-pressed", b.dataset.v === S.rank);
+  $("chart").querySelector("svg")?.remove();
+  const d = S.data; $("reset").hidden = !S.lead; if (document.activeElement !== $("lead")) showLead(); $("save").disabled = !d || S.view === "volcano";
+  $("save").title = S.view === "volcano" ? "Ask the studio in chat for a volcano figure (make_figure)" : "";
+  if (!d) { $("rows").replaceChildren(); $("title").textContent = $("subtitle").textContent = ""; $("legend").replaceChildren(); return; }
+  const noun = d.anchor_type === "phenotype" ? "exposure" : "phenotype";
+  const val = (p) => (d.rank_by === "r2" ? p.r2 : p.logp);
+  const pts = d.points.filter((p) => val(p) !== null);
+  const leadP = d.points.find((p) => p.target === d.lead);
+  $("title").textContent = `${S.study.anchor.description ?? S.study.anchor.variable}: ${d.points.filter((p) => sigOf(p) === "hit").length} of ${d.points.length} associations at FDR < 0.05`;
+  $("subtitle").textContent = S.view === "correlation" ? `${d.lead_rule.replace("R-squared", "R²").replace(/^./, (c) => c.toUpperCase())} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.${d.lead_is_top && pts.some((p) => val(p) > val(leadP)) ? " Higher points miss that rule." : ""}`
+    : S.view === "category" ? `Grouped by nhanespewas category; groups ordered by the mean R² of their Bonferroni hits${d.groups.some((g) => g.group === "other") ? "; the smallest are pooled as other" : ""}.` : `Effect size against ${d.rank_by === "r2" ? "R²" : "significance"}.`;
+  const key1 = (c, t, up = true) => { const s = sv("svg", { width: 12, height: 12 }); s.append(sv("path", { d: mark(6, 6, up, 4.5), style: `fill:var(${c})` })); return el("span", {}, s, t); };
+  $("legend").replaceChildren(key1("--hit", "FDR < 0.05"), key1("--nominal", "p < 0.05"), key1("--ns", "not significant"), key1("--ink2", "positive"), key1("--ink2", "negative", false));
+
+  const W = Math.max(640, $("chart").clientWidth), L = 52, R = 16, T = 26, main = 380;
+  const strip = S.view === "correlation" ? 118 : 0, foot = S.view === "category" ? 130 : 40, H = T + main + strip + foot;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": $("title").textContent });
+  const n = d.n_variables, xk = S.view === "category" ? "x_category" : "x_correlation";
+  const est = pts.map((p) => p.estimate), xr = S.view === "volcano" ? [Math.min(0, ...est), Math.max(0, ...est)] : [0.5, n + 0.5];
+  if (S.view === "volcano") { const pad = (xr[1] - xr[0]) * .06; xr[0] -= pad; xr[1] += pad; }
+  const X = (v) => L + 6 + (v - xr[0]) / (xr[1] - xr[0]) * (W - L - R - 12);
+  const xv = (p) => (S.view === "volcano" ? p.estimate : p[xk]);
+  const ymax = Math.max(...pts.map(val)) * 1.06 || 1, Y = (v) => T + main - v / ymax * main;
+  const line = (x1, y1, x2, y2, c, dash) => svg.append(sv("line", { x1, y1, x2, y2, style: `stroke:var(${c})`, ...(dash ? { "stroke-dasharray": "2 4" } : {}) }));
+  const text = (x, y, t, a = {}) => svg.append(sv("text", { x, y, ...a }, t));
+
+  if (S.view === "category") for (const g of d.groups) {
+    const a = X(g.from - .5), b = X(g.to + .5);
+    if (g.group_order % 2 === 0) svg.append(sv("rect", { x: a, y: T, width: b - a, height: main, style: "fill:var(--band)" }));
+  }
+  if (S.view === "correlation" && d.n_with_r < n) {
+    const a = X(d.n_with_r + .5);
+    svg.append(sv("rect", { x: a, y: T, width: X(n + .5) - a, height: main + strip, style: "fill:var(--band)" }));
+  }
+  for (const t of ticks(0, ymax)) { line(L, Y(t), W - R, Y(t), t === 0 ? "--axis" : "--grid"); text(L - 7, Y(t) + 4, d.rank_by === "r2" ? (100 * t).toFixed(ymax < .02 ? 1 : 0) + "%" : String(+t.toFixed(4)), { "text-anchor": "end" }); }
+  text(L, 13, d.rank_by === "r2" ? "Approximate partial R²" : "−log10(p)");
+  if (d.rank_by === "p" && d.fdr_line !== null) { line(L, Y(d.fdr_line), W - R, Y(d.fdr_line), "--ink2", true); }
+
+  const q = $("find").value.trim().toLowerCase(), match = (p) => !q || `${p.target} ${p.description ?? ""} ${p.group}`.toLowerCase().includes(q);
+  const order = [...pts].sort((a, b) => match(a) - match(b) || val(a) - val(b)), pos = [];
+  const dense = pts.length > 300 ? 4 : 5.5;
+  for (const p of order) {
+    const x = X(xv(p)), y = Y(val(p)), lead = p.target === d.lead && S.view === "correlation", on = S.sel === key(p);
+    svg.append(sv("path", { d: mark(x, y, p.estimate >= 0, lead || on ? dense + 2 : dense), style: `fill:var(--${sigOf(p)});stroke:var(${on ? "--ink" : "--surface"});stroke-width:${on ? 2 : .8};opacity:${match(p) ? 1 : .12}` }));
+    if (match(p)) pos.push({ p, x, y });
+  }
+  // labels: strongest first, kept only where they do not collide
+  const boxes = [], cap = q ? 14 : 9;
+  for (const { p, x, y } of [...pos].sort((a, b) => (b.p.target === d.lead) - (a.p.target === d.lead) || val(b.p) - val(a.p)).slice(0, 40)) {
+    if (boxes.length >= cap) break;
+    const t = nameOf(p).length > 30 ? nameOf(p).slice(0, 29) + "…" : nameOf(p), w = t.length * 5.9, right = x + w + 12 < W - R;
+    const b = { x0: right ? x + 9 : x - 9 - w, x1: right ? x + 9 + w : x - 9, y0: y - 9, y1: y + 6 };
+    if (b.x0 < L || boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0) || pos.some((o) => o.p !== p && o.x > b.x0 - 3 && o.x < b.x1 + 3 && o.y > b.y0 - 2 && o.y < b.y1 + 2)) continue;
+    boxes.push(b); text(right ? b.x0 : b.x1, y + 3.5, t, { class: "lab", "text-anchor": right ? "start" : "end" });
+  }
+  if (S.view === "volcano") {
+    line(X(0), T, X(0), T + main, "--axis");
+    for (const t of ticks(xr[0], xr[1], 8)) text(X(t), T + main + 16, String(+t.toFixed(4)), { "text-anchor": "middle" });
+    text((L + W) / 2, T + main + 34, "Association (SD of phenotype per SD of exposure)", { "text-anchor": "middle" });
+  } else if (S.view === "category") {
+    // move labels apart, keeping order and staying inside the plot
+    const lx = d.groups.map((g) => (X(g.from) + X(g.to)) / 2), gap = Math.min(13, (W - L - R) / Math.max(1, lx.length - 1));
+    for (let i = 1; i < lx.length; i++) lx[i] = Math.max(lx[i], lx[i - 1] + gap);
+    lx[lx.length - 1] = Math.min(lx[lx.length - 1], W - R);
+    for (let i = lx.length - 2; i >= 0; i--) lx[i] = Math.min(lx[i], lx[i + 1] - gap);
+    d.groups.forEach((g, i) => svg.append(sv("text", { transform: `translate(${lx[i] + 4},${T + main + 8}) rotate(-90)`, "text-anchor": "end" }, g.group)));
+  } else {
+    const y0 = T + main + 34, h = 70, mid = y0 + h / 2, seen = new Set();
+    // scaled to the correlations present, or weak ones are invisible; the lead's own bar (r = 1) is cut off
+    const rmax = Math.min(1, Math.max(.2, Math.ceil(10 * Math.max(0, ...d.points.filter((p) => p.target !== d.lead).map((p) => Math.abs(p.r ?? 0)))) / 10));
+    text(L, y0 - 9, `Spearman r with ${d.lead}`);
+    for (const v of [-1, 0, 1]) { line(L, mid - v * h / 2, W - R, mid - v * h / 2, v ? "--grid" : "--axis"); text(L - 7, mid - v * h / 2 + 4, v * rmax, { "text-anchor": "end" }); }
+    for (const p of d.points) { if (seen.has(p.target) || p.r === null) continue; seen.add(p.target); const x = X(p.x_correlation), c = Math.max(-1, Math.min(1, p.r / rmax)); svg.append(sv("line", { x1: x, x2: x, y1: mid, y2: mid - c * h / 2, style: `stroke:${mix(c)};stroke-width:${Math.max(1, Math.min(8, (W - L) / n * .7))}` })); }
+    const miss = n - d.n_with_r;
+    text(W - R, H - 22, miss ? `Shaded: ${miss} ${noun}s share fewer than 100 people with ${d.lead}, so r is unknown` : "", { "text-anchor": "end" });
+    text(L, H - 22, `More correlated with ${d.lead}  →  less correlated`);
+  }
+
+  const near = (ev) => { const b = svg.getBoundingClientRect(), k = W / b.width, mx = (ev.clientX - b.left) * k, my = (ev.clientY - b.top) * k; let best = null, bd = 18 ** 2;
+    for (const o of pos) { const dd = (o.x - mx) ** 2 + (o.y - my) ** 2; if (dd < bd) { bd = dd; best = o; } } return best && { ...best, k }; };
+  svg.addEventListener("pointermove", (ev) => { const o = near(ev), tip = $("tip"); svg.style.cursor = o ? "pointer" : ""; if (!o) { tip.style.display = "none"; return; }
+    const p = o.p; tip.replaceChildren(el("b", {}, nameOf(p)), el("br"), `${p.target} · ${p.group}`, el("br"), `β ${f(p.estimate, 3)}, p ${fp(p.p)}, R² ${fr2(p.r2)}`, el("br"), p.target === d.lead ? "the lead" : p.r === null ? `r with ${d.lead} unknown` : `r with ${d.lead} ${f(p.r)}`);
+    tip.style.display = "block"; const px = o.x / o.k, py = o.y / o.k; tip.style.left = (px + tip.offsetWidth + 14 > $("chart").clientWidth ? px - tip.offsetWidth - 12 : px + 12) + "px"; tip.style.top = Math.max(0, py - 20) + "px"; });
+  svg.addEventListener("pointerleave", () => ($("tip").style.display = "none"));
+  svg.addEventListener("click", (ev) => { const o = near(ev); if (o) select(o.p); });
+  $("chart").append(svg);
+
+  const sorted = d.points.filter(match).sort((a, b) => (val(b) ?? -1) - (val(a) ?? -1));
+  $("rows").replaceChildren(...sorted.map((p) => el("tr", { ...(S.sel === key(p) ? { class: "on" } : {}), onclick: () => select(p) }, el("td", {}, nameOf(p) + " ", el("code", {}, p.target)), ...[f(p.estimate, 3), fp(p.p), fr2(p.r2), p.target === d.lead ? "lead" : f(p.r)].map((t) => el("td", {}, t)))));
+  detail();
+}
+function select(p) { S.sel = key(p); $("tip").style.display = "none"; draw(); }
+function detail() {
+  const d = S.data, p = d.points.find((x) => key(x) === S.sel);
+  if (!p) { $("detail").replaceChildren(el("p", { class: "sub" }, "Click a point or a row.")); return; }
+  const row = (a, b) => el("tr", { style: "cursor:default" }, el("td", {}, a), el("td", {}, b));
+  $("detail").replaceChildren(
+    el("p", { class: "sub" }, `${nameOf(p)} (${p.target})`),
+    el("table", {}, el("tbody", {}, row("Category", p.group), row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
+      row(`Spearman r with ${d.lead}`, p.target === d.lead ? "this is the lead" : p.r === null ? "too few shared people" : `${f(p.r)} (${p.n_pairs.toLocaleString()} people)`))),
+    ...(p.target === d.lead ? [] : [el("p", {}, el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost"))]));
+}
+
+for (const [id, k] of [["view", "view"], ["rank", "rank"]]) $(id).addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v || S[k] === v) return; S[k] = v; if (k === "rank") await loadData(); else draw(); }));
+$("study").addEventListener("change", guard(() => loadStudy())); $("step").addEventListener("change", guard(loadStep));
+$("model").addEventListener("change", guard(() => loadData())); $("stratum").addEventListener("change", guard(() => loadData()));
+$("reset").addEventListener("click", guard(async () => { S.lead = null; await loadData(); }));
+$("find").addEventListener("input", () => S.data && draw());
+$("save").addEventListener("click", guard(async () => { $("save").disabled = true; say("Drawing…"); try { const r = await api(query() + `&order=${S.view}`, "POST"); say(`Saved ${r.png} and the PDF beside it.`); } finally { $("save").disabled = false; } }));
+// "Order by": any variable in the step, by name, code or category
+async function orderBy(target) { S.lead = target; S.view = "correlation"; const p = S.data?.points.find((x) => x.target === target); if (p) S.sel = key(p); await loadData(); }
+function showLead() { const p = S.data?.points.find((x) => x.target === S.data.lead); $("lead").value = p ? `${p.description || p.target} (${p.target})` : ""; }
+let at = 0, leadHits = [];
+function closeLeads() { $("leads").hidden = true; $("lead").setAttribute("aria-expanded", "false"); $("lead").removeAttribute("aria-activedescendant"); }
+function listLeads() {
+  if (!S.data) return;
+  const words = $("lead").value.trim().toLowerCase().split(/\s+/).filter(Boolean), seen = new Set();
+  leadHits = [...S.data.points].sort((a, b) => b.logp - a.logp).filter((p) => { const hay = `${p.target} ${p.description ?? ""} ${p.group}`.toLowerCase(); return words.every((w) => hay.includes(w)) && !seen.has(p.target) && seen.add(p.target); });
+  leadHits.sort((a, b) => (b.target.toLowerCase() === words[0]) - (a.target.toLowerCase() === words[0]));
+  const total = leadHits.length; leadHits = leadHits.slice(0, 50); at = Math.min(at, Math.max(0, leadHits.length - 1));
+  $("leads").replaceChildren(...leadHits.map((p, i) => { const o = el("div", { role: "option", id: "lead" + i, "aria-selected": i === at }, el("span", {}, `${p.description || p.target} (${p.target})`), el("small", {}, `p ${fp(p.p)}`)); o.addEventListener("pointerdown", (e) => { e.preventDefault(); pickLead(p); }); return o; }),
+    ...(total ? (total > 50 ? [el("p", {}, `${total - 50} more; keep typing`)] : []) : [el("p", {}, "No result with that name in this step")]));
+  $("leads").hidden = false; $("lead").setAttribute("aria-expanded", "true");
+  if (leadHits.length) { $("lead").setAttribute("aria-activedescendant", "lead" + at); $("lead" + at).scrollIntoView({ block: "nearest" }); }
+}
+const pickLead = guard(async (p) => { closeLeads(); $("lead").blur(); await orderBy(p.target); });
+$("lead").addEventListener("focus", () => { $("lead").value = ""; at = 0; listLeads(); });
+$("lead").addEventListener("input", () => { at = 0; listLeads(); });
+$("lead").addEventListener("blur", () => { closeLeads(); showLead(); });
+$("lead").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = Math.max(0, Math.min(leadHits.length - 1, at + (e.key === "ArrowDown" ? 1 : -1))); listLeads(); }
+  else if (e.key === "Enter" && leadHits[at] && !$("leads").hidden) { e.preventDefault(); pickLead(leadHits[at]); }
+  else if (e.key === "Escape") $("lead").blur();
+});
+let timer; const search = () => { clearTimeout(timer); timer = setTimeout(guard(async () => {
+  const q = $("newQ").value.trim(), kind = $("newKind").value; if (q.length < 2) { $("found").hidden = true; return; }
+  const hits = await api(`variables?kind=${kind}&q=${esc(q)}`); if (q !== $("newQ").value.trim()) return;
+  $("found").hidden = false; $("found").replaceChildren(...(hits.length ? hits.map((h) => el("button", { onclick: guard(async () => { $("found").hidden = true; $("newQ").value = ""; say(`Starting a study of ${h.variable}…`); const s = await api(`studies?kind=${kind}&variable=${esc(h.variable)}`, "POST"); await loadStudies(s.id); }) }, `${h.description ?? h.variable} (${h.variable})`)) : [el("p", { class: "sub", style: "padding:6px 10px" }, "Nothing found")]));
+}), 250); };
+$("newQ").addEventListener("input", search); $("newKind").addEventListener("change", search);
+document.addEventListener("click", (e) => { if (!e.target.closest(".new")) $("found").hidden = true; });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => S.data && draw(), 150); });
+
+// ---- chat: runs the studio's tools through Claude Code on this computer
+const DOING = { find_variable: "Looking up variables", study_new: "Starting a study", study_list: "Listing studies", study_open: "Opening the study", study_status: "Checking the study", add_analysis: "Running an analysis", run_step: "Re-running a step", get_results: "Reading results", compare_steps: "Comparing steps", profile_ranges: "Computing exposure ranges", make_figure: "Drawing a figure", study_note: "Adding a note", show_plot: "Changing the plot", wait_for_step: "Waiting for the analysis" };
+const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?"];
+const C = { id: null, sent: false, stop: null, watching: new Map(), timer: 0 };
+const log = $("log"), addLog = (node) => { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; log.append(node); if (low) log.scrollTop = log.scrollHeight; return node; };
+function newChat() {
+  C.stop?.(); C.id = crypto.randomUUID(); C.sent = false; $("fresh").hidden = true;
+  log.replaceChildren(el("p", { class: "sub" }, "Ask a question or name an analysis. The studio plans the analyses, runs them in the open study, and reports what held up and what did not. Results open in the plot as they finish."), ...TRY.map((t) => { const b = el("button", { class: "try" }, t); b.addEventListener("click", () => ask(t)); return b; }));
+}
+// a little Markdown, always as text nodes: paragraphs, bullets, **bold**, `code`
+function inline(node, text) { for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) node.append(/^\*\*.+\*\*$/.test(part) ? el("b", {}, part.slice(2, -2)) : /^`.+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part); return node; }
+function markdown(box, text) {
+  const out = []; let list = null;
+  for (const l of text.split("\n")) { const b = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/); if (b) { if (!list) out.push(list = el("ul")); list.append(inline(el("li"), b[1])); } else { list = l.trim() ? null : list; if (l.trim()) out.push(inline(el("p"), l.replace(/^#+\s*/, ""))); } }
+  box.replaceChildren(...out);
+}
+const pageState = () => ({ study: S.study?.id, step: $("step").value || undefined, view: S.view, rank_by: S.rank, lead: S.data?.lead, model: Number($("model").value) || undefined, stratum: $("stratumBox").hidden ? undefined : $("stratum").value });
+async function openStudy(id, step) {
+  const list = await api("studies"); if (!list.some((x) => x.id === id)) return;
+  if ($("study").value !== id || !S.study) await loadStudies(id); else S.study = await api("studies/" + esc(id));
+  watch(); if (step && S.study.steps.some((x) => x.id === step)) { await loadStudy(step); }
+}
+async function showPlot(p) {
+  if (S.study?.id !== p.study) await loadStudies(p.study); else S.study = await api("studies/" + esc(p.study));
+  const st = S.study.steps.find((x) => x.id === p.step); if (!st) return;
+  options($("step"), S.study.steps.map((x) => [x.id, `${x.id} ${x.title}`]), p.step); setStep(st, p.model, p.stratum);
+  S.view = p.view; S.rank = p.rank_by; S.lead = p.lead; S.sel = p.lead ? p.lead + "|expo" : null; await loadData();
+}
+// steps that run in the background: look every few seconds, open each when it finishes
+function watch() {
+  const now = new Map((S.study.running ?? []).map((s) => [s.id, s])), id = S.study.id;
+  for (const [k, s] of C.watching) if (s.study === id && !now.has(k)) {
+    C.watching.delete(k); const bad = S.study.failed.find((x) => x.id === k), can = S.study.steps.some((x) => x.id === k);
+    addLog(el("div", { class: bad ? "act bad" : "act" }, bad ? `${k} ${s.title} failed: ${bad.error}` : `${k} ${s.title} finished`));
+    if (!bad && can) guard(() => loadStudy(k))();
+  }
+  for (const [k, s] of now) if (!C.watching.has(k)) C.watching.set(k, { ...s, study: id });
+  clearTimeout(C.timer);
+  if (now.size) C.timer = setTimeout(guard(async () => { if (S.study?.id !== id) return; S.study = await api("studies/" + esc(id)); watch(); }), 4000);
+}
+async function ask(text) {
+  text = text.trim(); if (!text || C.stop) return;
+  if (!C.sent) log.replaceChildren(); $("fresh").hidden = false; $("msg").value = "";
+  addLog(el("div", { class: "me" }, text)); log.scrollTop = log.scrollHeight;
+  const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop";
+  let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking")), doing = "Thinking", last = Date.now();
+  // always say what is going on and for how long
+  let tick = Date.now();
+  const clock = setInterval(() => {
+    // a timer that jumps means the computer slept (browsers slow hidden tabs to about one tick a minute)
+    const gap = Date.now() - tick; tick = Date.now();
+    if (gap > 100_000) { last = tick; addLog(el("div", { class: "act bad" }, `The computer slept for ${Math.round(gap / 60000)} min, which paused the agent. Plug it in and keep the lid open for long runs.`)); }
+    const s = Math.round((Date.now() - last) / 1000), t = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`, busy = [...tools.values()].some((x) => x.className === "act on");
+    if (!wait.isConnected) addLog(wait);
+    wait.textContent = `${doing}${s > 4 ? ` (${t})` : ""}${s > 120 && !busy ? ". This is unusually long; you can press Stop and send the message again." : ""}`;
+  }, 1000);
+  const oops = (m) => addLog(el("div", { class: "oops" }, m));
+  try {
+    const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, chat, resume: C.sent, page: pageState() }), signal: stopper.signal });
+    if (!r.ok) throw new Error((await r.json()).error);
+    const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); let buf = "", ended = false;
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += value; const lines = buf.split("\n"); buf = lines.pop();
+      for (const l of lines) { const e = JSON.parse(l);
+        if (C.id !== chat) return;
+        last = Date.now();
+        if (e.type === "status") { doing = e.text; C.sent = true; }
+        else if (e.type === "text") { doing = "Writing"; wait.remove(); C.sent = true; if (!box) { if (!e.text.trim()) continue; box = addLog(el("div")); said = ""; } said += e.text; const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; markdown(box, said); if (low) log.scrollTop = log.scrollHeight; }
+        else if (e.type === "tool") { wait.remove(); C.sent = true; box = null; doing = "Working"; if (e.note) addLog(el("div", { class: "note" }, e.note)); tools.set(e.id, addLog(el("div", { class: "act on" }, DOING[e.name] ?? e.name))); }
+        else if (e.type === "tool_done") { const t = tools.get(e.id); if (t) { t.className = e.ok ? "act" : "act bad"; if (e.step) t.textContent += ` (${e.step})`; if (!e.ok) t.title = e.error; }
+          try { if (e.plot) await showPlot(e.plot); else if (e.study) await openStudy(e.study); else if (e.step && S.study) await openStudy(S.study.id, e.step); } catch (x) { say(x.message, true); }
+          doing = "Thinking"; last = Date.now(); addLog(wait); }
+        else if (e.type === "done") { ended = true; if (!e.ok) oops(e.error); } }
+    }
+    if (!ended) oops("The reply was cut off. Is the page's server still running?");
+  } catch (e) { if (C.id === chat) e.name === "AbortError" ? addLog(el("div", { class: "act bad" }, "Stopped. Analyses that already started keep running.")) : oops(e.message); }
+  finally { clearInterval(clock); wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; }
+}
+$("ask").addEventListener("submit", (e) => { e.preventDefault(); C.stop ? C.stop() : ask($("msg").value); });
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!C.stop) ask($("msg").value); } });
+$("fresh").addEventListener("click", newChat);
+newChat();
+guard(loadStudies)();
+</script>
+</body>
+</html>

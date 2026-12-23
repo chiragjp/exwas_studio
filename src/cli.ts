@@ -3,6 +3,7 @@
  * exwas-studio CLI
  *
  *   exwas-studio serve                  MCP server on stdio (for Claude Desktop / Claude Code)
+ *   exwas-studio web [--port=8787]      local page to explore studies' volcano and Manhattan plots
  *   exwas-studio status [study]         list studies, or show one
  *   exwas-studio refresh [study|--all] [--check] [--force]
  *                                       re-run steps whose data changed (cron-friendly)
@@ -19,6 +20,7 @@ import { renderManuscript } from "./paper.js";
 import { startRun, syncStudy } from "./runner.js";
 import { createServer, studyStatus } from "./server.js";
 import { Studio } from "./studio.js";
+import { createWebServer } from "./web.js";
 
 async function main() {
   const [cmd = "serve", ...rest] = process.argv.slice(2);
@@ -30,6 +32,18 @@ async function main() {
     const server = createServer(cfg);
     await server.connect(new StdioServerTransport());
     console.error(`[exwas-studio] serving on stdio; studies in ${cfg.studiesDir}`);
+    return;
+  }
+
+  if (cmd === "web") {
+    const port = Number(rest.find((a) => a.startsWith("--port="))?.slice(7) ?? 8787);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be a port number");
+    const server = createWebServer(cfg);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", (e: NodeJS.ErrnoException) => reject(e.code === "EADDRINUSE" ? new Error(`port ${port} is in use; try --port=${port + 1}`) : e));
+      server.listen(port, "127.0.0.1", resolve);
+    });
+    console.error(`[exwas-studio] http://localhost:${port} (studies in ${cfg.studiesDir}; Ctrl-C to stop)`);
     return;
   }
 
@@ -76,7 +90,7 @@ async function main() {
       break;
     }
     default:
-      throw new Error(`unknown command ${cmd}; try serve, status, refresh, run, render, doctor`);
+      throw new Error(`unknown command ${cmd}; try serve, web, status, refresh, run, render, doctor`);
   }
 }
 
