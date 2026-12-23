@@ -19,7 +19,7 @@ header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:end; padding-b
 h1 { font-size:18px; margin:0; } h2 { font-size:16px; margin:0 0 2px; }
 label { display:grid; gap:3px; font-size:12px; color:var(--ink2); }
 select, input, button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:6px 9px; }
-select { max-width:340px; } button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+select { max-width:min(340px, 100%); } button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
 :focus-visible { outline:2px solid var(--hit); outline-offset:1px; }
 .seg { display:inline-flex; } .seg button { border-radius:0; margin-left:-1px; }
 .seg button:first-child { border-radius:6px 0 0 6px; margin:0; } .seg button:last-child { border-radius:0 6px 6px 0; }
@@ -39,6 +39,9 @@ th, td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--grid);
 th:first-child, td:first-child { text-align:left; white-space:normal; min-width:190px; } tbody tr { cursor:pointer; } tbody tr:hover, tr.on { background:var(--band); }
 #found { position:absolute; z-index:3; background:var(--surface); border:1px solid var(--axis); border-radius:6px; width:360px; max-width:90vw; top:100%; right:0; }
 #found button { display:block; width:100%; text-align:left; border:0; border-radius:0; }
+.pick { position:relative; } #lead { width:290px; max-width:80vw; }
+#leads { position:absolute; z-index:3; top:100%; left:0; width:440px; max-width:90vw; max-height:340px; overflow:auto; background:var(--surface); border:1px solid var(--axis); border-radius:6px; box-shadow:0 3px 12px #0003; }
+#leads div { display:flex; justify-content:space-between; gap:12px; padding:6px 10px; cursor:pointer; } #leads div[aria-selected=true], #leads div:hover { background:var(--band); } #leads small { color:var(--ink2); white-space:nowrap; } #leads p { margin:0; padding:6px 10px; color:var(--ink2); }
 .new { position:relative; margin-left:auto; } code { font-size:12px; }
 </style>
 </head>
@@ -59,6 +62,8 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
       <div class="seg" id="view" role="group" aria-label="Plot">
         <button data-v="correlation">Manhattan by correlation</button><button data-v="category">Manhattan by category</button><button data-v="volcano">Volcano</button></div>
       <div class="seg" id="rank" role="group" aria-label="Y axis"><button data-v="p">−log10(p)</button><button data-v="r2">R²</button></div>
+      <div class="pick"><label>Order by correlation with
+        <input id="lead" role="combobox" aria-expanded="false" aria-controls="leads" aria-autocomplete="list" placeholder="Search any variable" autocomplete="off"></label><div id="leads" role="listbox" hidden></div></div>
       <input id="find" type="search" placeholder="Highlight by name or code" aria-label="Highlight by name or code">
       <button id="reset" hidden>Back to the top finding</button>
       <button id="save" style="margin-left:auto">Save PNG + PDF</button>
@@ -100,6 +105,7 @@ async function loadStudies(pick) {
   await loadStudy();
 }
 async function loadStudy() {
+  S.lead = null;
   S.study = await api("studies/" + esc($("study").value));
   const steps = S.study.steps;
   if (!steps.length) { S.data = null; draw(); options($("step"), []); say("This study has no results to plot yet."); return; }
@@ -112,17 +118,22 @@ async function loadStep() {
   // the atlas has no per-cycle sample sizes, so no R²
   const noR2 = s.type === "atlas_seed", r2 = $("rank").querySelector("[data-v=r2]"); r2.disabled = noR2; r2.title = noR2 ? "The atlas step has no per-cycle sample sizes; use a scan step for R²" : ""; if (noR2) S.rank = "p";
   $("stratumBox").hidden = !s.strata.length; options($("stratum"), s.strata.map((x) => [x, x]));
-  S.lead = null; S.sel = null; await loadData();
+  S.sel = null; await loadData();
 }
 const query = () => `studies/${esc(S.study.id)}/${esc($("step").value)}/manhattan?model=${$("model").value}&rank_by=${S.rank}` + (S.lead ? `&lead=${esc(S.lead)}` : "") + ($("stratumBox").hidden ? "" : `&stratum=${esc($("stratum").value)}`);
-async function loadData() {
+async function loadData(notice = "") {
   const mine = ++S.req; const t0 = Date.now();
   $("chart").style.opacity = 0.45; say("Computing correlations from the NHANES data…");
   const clock = setInterval(() => mine === S.req && say(`Computing correlations from the NHANES data… ${Math.round((Date.now() - t0) / 1000)} s`), 1000);
   try {
     const d = await api(query()); if (mine !== S.req) return;
-    S.data = d; say(d.n_with_r <= 1 ? `No other variable was measured in the same people as ${d.lead}, so the correlation order is meaningless here. Choose another lead or the category view.` : "", d.n_with_r <= 1); draw();
-  } catch (e) { if (mine === S.req) say(e.message, true); }
+    S.data = d; say(d.n_with_r <= 1 ? `${notice}No other variable was measured in the same people as ${d.lead}, so the correlation order is meaningless here. Choose another lead or the category view.` : notice, d.n_with_r <= 1); draw();
+  } catch (e) {
+    if (mine !== S.req) return;
+    // a lead chosen in one step may have no result in the next
+    if (S.lead && /is not in this step's results/.test(e.message)) { const gone = S.lead; S.lead = null; return await loadData(`${gone} has no result here, so the plot is back to the top finding. `); }
+    say(e.message, true);
+  }
   finally { clearInterval(clock); if (mine === S.req) $("chart").style.opacity = 1; }
 }
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message, true); } };
@@ -140,7 +151,7 @@ function draw() {
   for (const b of $("view").children) b.setAttribute("aria-pressed", b.dataset.v === S.view);
   for (const b of $("rank").children) b.setAttribute("aria-pressed", b.dataset.v === S.rank);
   $("chart").querySelector("svg")?.remove();
-  const d = S.data; $("reset").hidden = !S.lead; $("save").disabled = !d || S.view === "volcano";
+  const d = S.data; $("reset").hidden = !S.lead; if (document.activeElement !== $("lead")) showLead(); $("save").disabled = !d || S.view === "volcano";
   $("save").title = S.view === "volcano" ? "Ask the studio in chat for a volcano figure (make_figure)" : "";
   if (!d) { $("rows").replaceChildren(); $("title").textContent = $("subtitle").textContent = ""; $("legend").replaceChildren(); return; }
   const noun = d.anchor_type === "phenotype" ? "exposure" : "phenotype";
@@ -239,15 +250,40 @@ function detail() {
     el("p", { class: "sub" }, `${nameOf(p)} (${p.target})`),
     el("table", {}, el("tbody", {}, row("Category", p.group), row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
       row(`Spearman r with ${d.lead}`, p.target === d.lead ? "this is the lead" : p.r === null ? "too few shared people" : `${f(p.r)} (${p.n_pairs.toLocaleString()} people)`))),
-    ...(p.target === d.lead ? [] : [el("p", {}, el("button", { onclick: guard(async () => { S.lead = p.target; S.view = "correlation"; await loadData(); }) }, "Put this leftmost"))]));
+    ...(p.target === d.lead ? [] : [el("p", {}, el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost"))]));
 }
 
 for (const [id, k] of [["view", "view"], ["rank", "rank"]]) $(id).addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v || S[k] === v) return; S[k] = v; if (k === "rank") await loadData(); else draw(); }));
 $("study").addEventListener("change", guard(loadStudy)); $("step").addEventListener("change", guard(loadStep));
-$("model").addEventListener("change", guard(async () => { S.lead = null; await loadData(); })); $("stratum").addEventListener("change", guard(async () => { S.lead = null; await loadData(); }));
+$("model").addEventListener("change", guard(() => loadData())); $("stratum").addEventListener("change", guard(() => loadData()));
 $("reset").addEventListener("click", guard(async () => { S.lead = null; await loadData(); }));
 $("find").addEventListener("input", () => S.data && draw());
 $("save").addEventListener("click", guard(async () => { $("save").disabled = true; say("Drawing…"); try { const r = await api(query() + `&order=${S.view}`, "POST"); say(`Saved ${r.png} and the PDF beside it.`); } finally { $("save").disabled = false; } }));
+// "Order by": any variable in the step, by name, code or category
+async function orderBy(target) { S.lead = target; S.view = "correlation"; const p = S.data?.points.find((x) => x.target === target); if (p) S.sel = key(p); await loadData(); }
+function showLead() { const p = S.data?.points.find((x) => x.target === S.data.lead); $("lead").value = p ? `${p.description || p.target} (${p.target})` : ""; }
+let at = 0, leadHits = [];
+function closeLeads() { $("leads").hidden = true; $("lead").setAttribute("aria-expanded", "false"); $("lead").removeAttribute("aria-activedescendant"); }
+function listLeads() {
+  if (!S.data) return;
+  const words = $("lead").value.trim().toLowerCase().split(/\s+/).filter(Boolean), seen = new Set();
+  leadHits = [...S.data.points].sort((a, b) => b.logp - a.logp).filter((p) => { const hay = `${p.target} ${p.description ?? ""} ${p.group}`.toLowerCase(); return words.every((w) => hay.includes(w)) && !seen.has(p.target) && seen.add(p.target); });
+  leadHits.sort((a, b) => (b.target.toLowerCase() === words[0]) - (a.target.toLowerCase() === words[0]));
+  const total = leadHits.length; leadHits = leadHits.slice(0, 50); at = Math.min(at, Math.max(0, leadHits.length - 1));
+  $("leads").replaceChildren(...leadHits.map((p, i) => { const o = el("div", { role: "option", id: "lead" + i, "aria-selected": i === at }, el("span", {}, `${p.description || p.target} (${p.target})`), el("small", {}, `p ${fp(p.p)}`)); o.addEventListener("pointerdown", (e) => { e.preventDefault(); pickLead(p); }); return o; }),
+    ...(total ? (total > 50 ? [el("p", {}, `${total - 50} more; keep typing`)] : []) : [el("p", {}, "No result with that name in this step")]));
+  $("leads").hidden = false; $("lead").setAttribute("aria-expanded", "true");
+  if (leadHits.length) { $("lead").setAttribute("aria-activedescendant", "lead" + at); $("lead" + at).scrollIntoView({ block: "nearest" }); }
+}
+const pickLead = guard(async (p) => { closeLeads(); $("lead").blur(); await orderBy(p.target); });
+$("lead").addEventListener("focus", () => { $("lead").value = ""; at = 0; listLeads(); });
+$("lead").addEventListener("input", () => { at = 0; listLeads(); });
+$("lead").addEventListener("blur", () => { closeLeads(); showLead(); });
+$("lead").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = Math.max(0, Math.min(leadHits.length - 1, at + (e.key === "ArrowDown" ? 1 : -1))); listLeads(); }
+  else if (e.key === "Enter" && leadHits[at] && !$("leads").hidden) { e.preventDefault(); pickLead(leadHits[at]); }
+  else if (e.key === "Escape") $("lead").blur();
+});
 let timer; const search = () => { clearTimeout(timer); timer = setTimeout(guard(async () => {
   const q = $("newQ").value.trim(), kind = $("newKind").value; if (q.length < 2) { $("found").hidden = true; return; }
   const hits = await api(`variables?kind=${kind}&q=${esc(q)}`); if (q !== $("newQ").value.trim()) return;
