@@ -188,7 +188,7 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
   P.push("### Statistical analysis");
   const primary = MODEL_DESCRIPTIONS[m.primary_model] ?? `model ${m.primary_model}`;
   const cox =
-    "using survey-weighted Cox proportional hazards models (R package survey; svycoxph) that pooled all cycles, with weights divided by the number of cycles, design strata nested within cycle, and a separate baseline hazard for each cycle. " +
+    "using survey-weighted Cox proportional hazards models (R package survey; svycoxph) that pooled all cycles, with weights divided by the number of cycles, design strata nested within cycle, and a separate baseline hazard for each cycle. Standard errors were the larger of the design-based and model-based estimates, because design-based errors are too small when few participants have a detectable exposure. " +
     "Hazard ratios are per standard deviation of the exposure, or relative to the lowest level for categorical exposures. For a specific cause of death, participants who died of another cause were censored at death. Heterogeneity between cycles (I²) was computed from cycle-specific Cox models in cycles with at least 20 deaths.";
   if (deathAnchor) {
     P.push(

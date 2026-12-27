@@ -29,8 +29,8 @@ A cause is listed when the data has at least 50 deaths from it. What differs fro
 - **Estimate.** The hazard ratio per SD of the exposure. `estimate` is its log; results, tables and tokens also give `hazard_ratio`/`hr`, `hr_low`, `hr_high` and the number of deaths. R² is 1 − exp(−t²/deaths) and cannot be compared with the R² of a measured phenotype.
 - **Adjustment.** The primary model is 2 (age, sex, ethnicity, income, education). Smoking is not in it: add `LBXCOT` or `SMQ020` as `extra_covariates`.
 - **Reverse causation.** `exclude_first_years: 2` in a `sensitivity` step leaves out people followed for less than 2 years. The rigor checklist asks for this step and for a smoking-adjusted one.
-- **Few deaths.** An exposure needs 50 deaths in its sample (`min_events`); a level of a categorical exposure needs 5.
-- **Start of the study.** `s01` is the mortality ExWAS that exposomeql stored in the database (any cause, heart, stroke, cancer, diabetes, kidney). For the other causes `s01` is a new scan. The stored results adjust for cycle and linear age and not for urinary creatinine, so expect small differences from a scan here.
+- **Few deaths.** An exposure needs 50 deaths in its sample (`min_events`); a level of a categorical exposure needs 5, and so does the group whose value differs from their cycle's most common one (often the detection limit). The standard error is the larger of the design-based and the model-based one, because the design-based one is too small for rarely detected chemicals.
+- **Start of the study.** `s01` is the mortality ExWAS that exposomeql stored in the database (any cause, heart, stroke, cancer, diabetes, kidney). For the other causes `s01` is a new scan. The stored results adjust for cycle and linear age and not for urinary creatinine, and hold fewer people for some exposures, so expect differences from a scan here.
 - **PheWAS.** A scan that starts from an exposure includes the deaths too (`mortality: false` leaves them out). Studies made before this need `study_upgrade_engine` first.
 
 ## Mortality vibration of effects (specification curves)

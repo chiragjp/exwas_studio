@@ -103,14 +103,16 @@ mortality_exposure <- function(x, w, type, opts) {
 }
 
 # Can this sample support a hazard ratio? NULL if so, else the reason.
-mortality_too_sparse <- function(expo, event, min_events) {
+# People count by how their value compares with the most common one of their own cycle:
+# detection limits differ between cycles, and that difference is not exposure.
+mortality_too_sparse <- function(expo, event, unit, min_events) {
   if (sum(event) < min_events) return(sprintf("only %d deaths (< %d)", as.integer(sum(event)), as.integer(min_events)))
   if (is.factor(expo)) {
     if (sum(event[expo == levels(expo)[1]]) < MIN_EVENTS_LEVEL) return(sprintf("fewer than %d deaths in the reference level", MIN_EVENTS_LEVEL))
     return(NULL)
   }
-  ux <- unique(expo); modal <- ux[which.max(tabulate(match(expo, ux)))]
-  if (sum(event[expo != modal]) < MIN_EVENTS_LEVEL) return(sprintf("fewer than %d deaths among people whose value differs from the most common one", MIN_EVENTS_LEVEL))
+  modal <- function(z) { u <- unique(z); u[which.max(tabulate(match(z, u)))] }
+  if (sum(event[expo != stats::ave(expo, unit, FUN = modal)]) < MIN_EVENTS_LEVEL) return(sprintf("fewer than %d deaths among people whose value differs from the most common one", MIN_EVENTS_LEVEL))
   NULL
 }
 
@@ -127,16 +129,22 @@ mortality_cox <- function(d, scenarios, adj_all, extra_covariates) {
     fml <- stats::as.formula(paste("survival::Surv(.years, event) ~", paste(rhs, collapse = " + ")), env = asNamespace("survival"))
     fit <- tryCatch(suppressWarnings(survey::svycoxph(fml, design = des)), error = function(e) e)
     if (inherits(fit, "error")) return(tibble(scenario = sc, error = conditionMessage(fit)))
-    b <- stats::coef(fit); se <- sqrt(diag(as.matrix(stats::vcov(fit)))); names(se) <- names(b)
-    terms <- grep("^expo", names(b), value = TRUE)
+    b <- stats::coef(fit)
+    # The design-based SE is too small when few people carry the exposure (in simulations with 1-2%
+    # detected and no effect, p < 0.001 came up 5 to 12 times too often), so it may not fall below the
+    # model-based one. For commonly detected exposures the design-based SE is the larger anyway.
+    se <- sqrt(pmax(diag(as.matrix(stats::vcov(fit))), diag(as.matrix(fit$inv.info)))); names(se) <- names(b)
+    terms <- grep("^expo", names(b), value = TRUE); dropped <- character()
     if (is.factor(d$expo)) {
       deaths <- tapply(d$event, d$expo, sum)
-      terms <- terms[dplyr::coalesce(deaths[sub("^expo", "", terms)], 0) >= MIN_EVENTS_LEVEL]
+      few <- dplyr::coalesce(deaths[sub("^expo", "", terms)], 0) < MIN_EVENTS_LEVEL
+      dropped <- terms[few]; terms <- terms[!few]
     }
     terms <- terms[is.finite(b[terms]) & is.finite(se[terms]) & se[terms] > 0 & abs(b[terms]) < 10]
     if (!length(terms)) return(tibble(scenario = sc, error = "hazard ratio not estimable"))
     tibble(scenario = sc, term = terms, estimate = unname(b[terms]), std.error = unname(se[terms]), statistic = estimate / std.error,
-           p.value = 2 * stats::pt(abs(statistic), df, lower.tail = FALSE), n = nrow(d), n_events = as.integer(sum(d$event)), error = NA_character_)
+           p.value = 2 * stats::pt(abs(statistic), df, lower.tail = FALSE), n = nrow(d), n_events = as.integer(sum(d$event)), error = NA_character_,
+           dropped = paste(sub("^expo", "", dropped), collapse = ", "))
   })
 }
 
@@ -147,9 +155,12 @@ mortality_fit_exposure <- function(rows, tabs, types, opts) {
   fail <- function(ph, msg, stage = "model", unit = NA_character_) tibble(unit = unit, phenotype = ph, exposure = evar, stage = stage, message = msg)
   adj_all <- nhanespewas::adjustment_scenario_for_variable(evar, outcomes[1])
   here <- rows |> dplyr::distinct(series, e_table_name, n)
-  # a variable can be typed differently in some cycles; keep the type of the largest
+  # The type is guessed from each table's listed values, so it can differ between cycles. The largest
+  # cycle decides: the same variable must be on one scale to be pooled. Only a cycle that is
+  # categorical where the others are numeric (or the reverse) cannot be used.
   ty <- vapply(here$e_table_name, function(t) types[[paste(t, evar)]], "")
   type <- ty[[which.max(here$n)]]
+  if (type != "categorical") ty[ty != "categorical"] <- type
   errors <- list()
   covs <- setdiff(unique(c((if (identical(opts$sample_definition, "atlas")) adj_all else adj_all[adj_all$scenario %in% opts$scenarios, ])$variables, opts$extra_covariates)), NA)
   d <- purrr::map_dfr(seq_len(nrow(here)), function(i) {
@@ -171,17 +182,18 @@ mortality_fit_exposure <- function(rows, tabs, types, opts) {
   meta <- list(); per_unit <- list()
   for (ph in outcomes) {
     d$event <- d[[ph]]
-    why <- mortality_too_sparse(d$expo, d$event, opts$min_events)
+    why <- mortality_too_sparse(d$expo, d$event, d$unit, opts$min_events)
     if (!is.null(why)) { errors[[length(errors) + 1]] <- fail(ph, why, "events"); next }
     fit <- mortality_cox(d, opts$scenarios, adj_all, opts$extra_covariates)
     bad <- fit[!is.na(fit$error), , drop = FALSE]
     if (nrow(bad)) errors[[length(errors) + 1]] <- fail(ph, paste(paste0(bad$scenario, ": ", bad$error), collapse = " | "))
     fit <- fit[is.na(fit$error), , drop = FALSE]
+    if (nrow(fit) && nzchar(fit$dropped[1])) errors[[length(errors) + 1]] <- fail(ph, sprintf("fewer than %d deaths in level %s: not reported", MIN_EVENTS_LEVEL, fit$dropped[1]), "events")
     if (!nrow(fit)) next
     units <- split(d, d$unit)
     cyc <- purrr::imap_dfr(units, function(u, nm) {
       est <- NULL
-      if (is.null(mortality_too_sparse(u$expo, u$event, MIN_EVENTS_CYCLE))) est <- tryCatch(mortality_cox(u, opts$scenarios, adj_all, opts$extra_covariates), error = function(e) NULL)
+      if (is.null(mortality_too_sparse(u$expo, u$event, u$unit, MIN_EVENTS_CYCLE))) est <- tryCatch(mortality_cox(u, opts$scenarios, adj_all, opts$extra_covariates), error = function(e) NULL)
       if (!is.null(est) && "term" %in% names(est)) est <- est[is.na(est$error), c("scenario", "term", "estimate", "std.error", "statistic", "p.value")] else est <- tibble(scenario = character(), term = character(), estimate = numeric(), std.error = numeric(), statistic = numeric(), p.value = numeric())
       # every cycle in the pooled model gets a row; those with few deaths have no estimate of their own
       fit |> dplyr::select(scenario, term) |> dplyr::left_join(est, by = c("scenario", "term")) |>
