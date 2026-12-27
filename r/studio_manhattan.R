@@ -15,6 +15,9 @@ local({
   source(file.path(dirname(self), "studio_engine.R"))
 })
 
+# This file is refreshed in studies whose pinned engine predates mortality outcomes.
+if (!exists("is_mortality")) is_mortality <- function(code) rep(FALSE, length(code))
+
 `%or%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
 MIN_PAIRS <- 100  # people with both variables, over all cycles, needed to report r
 
@@ -130,14 +133,23 @@ manhattan_data <- function(spec) {
   per_unit <- pick(read_rows(file.path(out, "per_unit.json")))
   samples <- read_rows(file.path(out, "samples.json"))
   atlas_db <- Sys.getenv("EXWAS_STUDIO_ATLAS_DB")
+  deaths <- pheno && is_mortality(params$anchor)
   d <- tibble(target = meta[[target_col]], term = meta$term, description = meta[[paste0(target_col, "_desc")]] %or% NA_character_,
               estimate = meta$estimate, std_error = meta$std_error, p = meta$p_value, p_fdr = meta$p_fdr, p_bonferroni = meta$p_bonferroni,
               k = meta$k) |>
     dplyr::filter(is.finite(p)) |>
     dplyr::mutate(logp = -log10(pmax(p, 1e-300))) |>
-    dplyr::left_join(partial_r2(per_unit, target_col), by = c("target", "term")) |>
+    dplyr::left_join(partial_r2(if (deaths) tibble() else per_unit, target_col), by = c("target", "term")) |>
     dplyr::left_join(variable_groups(atlas_db, if (pheno) "e" else "p"), by = "target") |>
     dplyr::mutate(group = ifelse(is.na(group), "uncategorised", group))
+
+  d$group[is_mortality(d$target)] <- "mortality"
+  d$effect <- if ("effect" %in% names(meta)) meta$effect[match(paste(d$target, d$term), paste(meta[[target_col]], meta$term))] else NA_character_
+  d$n_events <- if ("n_events" %in% names(meta)) meta$n_events[match(paste(d$target, d$term), paste(meta[[target_col]], meta$term))] else NA_integer_
+  # Cox models: share of the outcome's variation explained, 1 - exp(-t^2 / deaths). Not comparable
+  # with the R2 of a measured phenotype, so a PheWAS leaves it out for deaths.
+  if (deaths) d$r2 <- 1 - exp(-(d$estimate / d$std_error)^2 / d$n_events)
+  d$r2[is_mortality(d$target)] <- NA_real_
 
   d$y <- if (spec$rank_by == "r2") d$r2 else d$logp
   if (all(is.na(d$y))) stop("R2 is not available for this step: its cycle-level results have no sample sizes")
@@ -206,11 +218,12 @@ manhattan_plot <- function(m, spec) {
   suppressPackageStartupMessages(library(ggplot2))
   noun <- if (m$anchor_type == "phenotype") "exposure" else "phenotype"
   by_cor <- spec$order == "correlation"
+  dirs <- if (m$anchor_type == "phenotype" && all(m$points$effect %in% "log_hr")) c("higher risk", "lower risk") else c("positive", "negative")
   d <- m$points |> dplyr::mutate(
     x = if (by_cor) x_correlation else x_category,
     y = if (m$rank_by == "r2") r2 else logp,
     sig = factor(dplyr::case_when(p_fdr < 0.05 ~ "FDR < 0.05", p < 0.05 ~ "p < 0.05", TRUE ~ "n.s."), c("FDR < 0.05", "p < 0.05", "n.s.")),
-    dir = ifelse(estimate >= 0, "positive", "negative"),
+    dir = ifelse(estimate >= 0, dirs[1], dirs[2]),
     label = ifelse(is.na(description) | description == "", target, paste0(ifelse(nchar(description) > 34, paste0(substr(description, 1, 32), "..."), description), " (", target, ")"))
   ) |> dplyr::filter(!is.na(y))
   top <- d |> dplyr::arrange(dplyr::desc(target == m$lead), dplyr::desc(y)) |> dplyr::distinct(target, .keep_all = TRUE) |> head(spec$label_n %or% 10)
@@ -231,7 +244,7 @@ manhattan_plot <- function(m, spec) {
     ggrepel::geom_text_repel(data = top, aes(label = label), size = 2.3, max.overlaps = Inf, min.segment.length = 0, box.padding = 0.4, force = 2,
                              segment.size = 0.25, segment.colour = "grey55", colour = "grey20", seed = 1) +
     scale_colour_manual(values = c("FDR < 0.05" = "#C0392B", "p < 0.05" = "#E59866", "n.s." = "grey70"), name = NULL) +
-    scale_shape_manual(values = c(positive = 17, negative = 6), name = NULL) +
+    scale_shape_manual(values = stats::setNames(c(17, 6), dirs), name = NULL) +
     scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0.01, 0.12))) +
     labs(y = if (m$rank_by == "r2") expression("Approximate partial " * R^2) else expression(-log[10](p)), title = spec$title) + base
   if (!by_cor) {

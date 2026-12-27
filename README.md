@@ -13,6 +13,26 @@
 - **Auto-refresh.** Every run records a fingerprint of the data it read. When a new NHANES or atlas build appears, `exwas-studio refresh --all` re-runs stale steps in order, keeps the old outputs in `history/`, writes what changed to `CHANGES.md`, and re-renders the manuscript.
 - **A living manuscript.** Methods are generated from the manifest and run records. Prose uses tokens (`{{s02.n_fdr}}`, `{{s02.hit.LBXBCD.estimate|3}}`, `{{s03.replication_rate|pct}}`) instead of typed numbers, so the paper updates when the data does. A rigor checklist (whole-scan context, FDR, all cycles, replication, robustness, pre-registration labels) is appended to every render: the built-in answer to the formulaic single-factor NHANES papers described by [Suchak et al., PLoS Biol 2025](https://doi.org/10.1371/journal.pbio.3003152).
 
+## Deaths as phenotypes
+
+Death from any cause and from single causes can be chosen like any other phenotype: `study_new(phenotype="MORT_ALL")`, or search "mortality" on the page. NHANES adults are linked to the National Death Index, with follow-up to the end of 2019 (the `mortality` table of the nhanespewas database; survey cycles 1999–2000 to 2017–2018).
+
+| Code | Death from |
+|---|---|
+| `MORT_ALL` | any cause |
+| `MORT_CVD` | heart disease or stroke |
+| `MORT_HEART`, `MORT_STROKE`, `MORT_CANCER`, `MORT_RESP`, `MORT_ACCIDENT`, `MORT_ALZHEIMER`, `MORT_DIABETES`, `MORT_FLU`, `MORT_KIDNEY`, `MORT_OTHER` | one underlying cause |
+
+A cause is listed when the data has at least 50 deaths from it. What differs from the other phenotypes (`r/studio_mortality.R`):
+
+- **Model.** One survey-weighted Cox model per exposure over all cycles, with a separate baseline hazard per cycle. Cycles are not meta-analysed, because recent ones have few deaths; cycle-specific models are used only for I², in cycles with at least 20 deaths. For a single cause, people who die of something else are censored at death. A `replication` step therefore fits each half of the cycles again.
+- **Estimate.** The hazard ratio per SD of the exposure. `estimate` is its log; results, tables and tokens also give `hazard_ratio`/`hr`, `hr_low`, `hr_high` and the number of deaths. R² is 1 − exp(−t²/deaths) and cannot be compared with the R² of a measured phenotype.
+- **Adjustment.** The primary model is 2 (age, sex, ethnicity, income, education). Smoking is not in it: add `LBXCOT` or `SMQ020` as `extra_covariates`.
+- **Reverse causation.** `exclude_first_years: 2` in a `sensitivity` step leaves out people followed for less than 2 years. The rigor checklist asks for this step and for a smoking-adjusted one.
+- **Few deaths.** An exposure needs 50 deaths in its sample (`min_events`); a level of a categorical exposure needs 5.
+- **Start of the study.** `s01` is the mortality ExWAS that exposomeql stored in the database (any cause, heart, stroke, cancer, diabetes, kidney). For the other causes `s01` is a new scan. The stored results adjust for cycle and linear age and not for urinary creatinine, so expect small differences from a scan here.
+- **PheWAS.** A scan that starts from an exposure includes the deaths too (`mortality: false` leaves them out). Studies made before this need `study_upgrade_engine` first.
+
 ## Mortality vibration of effects (specification curves)
 
 `r/studio_voe_survival.R` asks how much an exposure → all-cause mortality hazard ratio (NHANES linked to the National Death Index) moves across defensible analytic choices, and which choices move it:

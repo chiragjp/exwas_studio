@@ -22,8 +22,9 @@ How to work:
 - Start with find_variable, then study_new. The atlas results seed the study as step s01.
 - Third entry point, "people like me": profile_ranges takes a demographic profile (age, sex, optionally ethnicity and income-to-poverty ratio, plus inclusion criteria such as pregnancy) and returns survey-weighted exposure percentiles for people with that profile. Present these as population ranges, never as a person's own levels or risk; mention the cycles used, flag ranges with few similar participants or most values at the detection limit, and point to an ExWAS/PheWAS study for associations.
 - Plan analyses as steps with add_analysis. Each step has a rationale and is labelled pre-specified or exploratory: say which honestly. Prefer a few well-motivated steps (recompute in the study population, discovery/replication by cycle, stratification, sensitivity adjustment, dose-response, vibration of effects) over many ad hoc ones.
+- Deaths are phenotypes too: MORT_ALL (any cause) and MORT_CVD, MORT_HEART, MORT_STROKE, MORT_CANCER, MORT_DIABETES, MORT_KIDNEY and others (find_variable "mortality"). NHANES adults are linked to the National Death Index up to the end of 2019. Results are hazard ratios from survey-weighted Cox models (estimate = log hazard ratio); report hazard_ratio with hr_low-hr_high and n_deaths. These studies are prospective, but sick people can have altered exposures: check reverse causation with a sensitivity step that sets exclude_first_years (2 or 5), and adjust for smoking (extra_covariates LBXCOT or SMQ020), which the default models leave out. A PheWAS scan includes the mortality outcomes.
 - Recomputed scans run in the background (minutes to an hour). Check study_status; do not re-add a step to "retry" it, use run_step.
-- Report only numbers returned by get_results/compare_steps/study_status. Cite the step id (e.g. "s03") next to each number. NHANES is cross-sectional: write "associated with", never causal language, and mention multiple testing (FDR) and heterogeneity (I²).
+- Report only numbers returned by get_results/compare_steps/study_status. Cite the step id (e.g. "s03") next to each number. NHANES is cross-sectional (except for deaths): write "associated with", never causal language, and mention multiple testing (FDR) and heterogeneity (I²).
 - For the paper, use paper_methods for Methods, and write other sections with paper_write using tokens such as {{s02.n_fdr}}, {{s02.top1.description}} or {{s02.hit.LBXBCD.estimate|3}} instead of typing numbers. paper_render resolves tokens and lists any that are unresolved. Formats: |p (p-value), |2 (decimals), |pct, |int.
 - When data is refreshed, refresh_data re-runs stale steps and records what changed in CHANGES.md; the manuscript re-renders with the new numbers.`;
 
@@ -70,7 +71,7 @@ export function studyStatus(studio: Studio, m: StudyManifest) {
         error: last?.status === "failed" ? last.error : undefined,
         progress: last?.status === "running" ? logTail(studio.store, m, s, 3) : undefined,
         stale: last?.status === "done" && (last.data_fingerprint.nhanes?.sha256_head_tail !== now.nhanes?.sha256_head_tail) ? true : undefined,
-        summary: sum ? { model: sum.model, n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, top: sum.top.map((h) => `${h.target} ${h.description} β=${fmtNum(h.estimate, 3)} p=${fmtP(h.p_value)}`), ...(sum.extra && typeof sum.extra.n_replicated === "number" ? { n_discovered: sum.extra.n_discovered, n_replicated: sum.extra.n_replicated } : {}) } : undefined,
+        summary: sum ? { model: sum.model, n_tests: sum.n_tests, n_fdr05: sum.n_fdr05, top: sum.top.map((h) => `${h.target} ${h.description} ${h.hazard_ratio === undefined ? `β=${fmtNum(h.estimate, 3)}` : `HR=${fmtNum(h.hazard_ratio, 2)}`} p=${fmtP(h.p_value)}`), ...(sum.extra && typeof sum.extra.n_replicated === "number" ? { n_discovered: sum.extra.n_discovered, n_replicated: sum.extra.n_replicated } : {}) } : undefined,
       };
     }),
     recent_journal: m.journal.slice(-5),
@@ -87,7 +88,7 @@ export function createServer(cfg: StudioConfig): McpServer {
     "find_variable",
     {
       title: "Find a phenotype or exposure",
-      description: "Search the atlas catalog of NHANES phenotypes and exposures by name, code or category (e.g. 'fasting glucose', 'cadmium', 'LBXGLU'). Returns codes, descriptions, categories, cycles and the largest per-cycle sample size.",
+      description: "Search the atlas catalog of NHANES phenotypes and exposures by name, code or category (e.g. 'fasting glucose', 'cadmium', 'LBXGLU', 'mortality', 'death from cancer'). Returns codes, descriptions, categories, cycles and the largest per-cycle sample size.",
       inputSchema: {
         query: z.string().describe("Words or a variable code"),
         kind: z.enum(["phenotype", "exposure"]).optional(),
@@ -103,7 +104,7 @@ export function createServer(cfg: StudioConfig): McpServer {
       title: "Start a study from an atlas entry",
       description: "Create a study anchored on one phenotype (ExWAS) or one exposure (PheWAS), optionally restricted to a population by inclusion criteria. Seeds step s01 with the published atlas estimates and returns its top associations.",
       inputSchema: {
-        phenotype: z.string().optional().describe("Phenotype code for an ExWAS, e.g. LBXGLU"),
+        phenotype: z.string().optional().describe("Phenotype code for an ExWAS, e.g. LBXGLU, or MORT_ALL / MORT_HEART / MORT_CANCER ... for deaths"),
         exposure: z.string().optional().describe("Exposure code for a PheWAS, e.g. LBXBCD"),
         title: z.string().optional(),
         question: z.string().optional().describe("The research question in one or two sentences"),
@@ -125,6 +126,7 @@ export function createServer(cfg: StudioConfig): McpServer {
       });
       const s = studio.store.getStep(m, seed.id);
       const last = studio.store.lastRun(s);
+      if (last?.status === "running") return { study: m.id, title: m.title, folder: studio.store.dir(m.id), population: m.population, step: s.id, status: "running", note: "Nothing is pre-computed for this cause of death, so the full scan is running in the background as the first step; check study_status." };
       return {
         study: m.id,
         title: m.title,
@@ -238,6 +240,9 @@ export function createServer(cfg: StudioConfig): McpServer {
         discovery: z.array(z.string()).optional().describe("For replication: discovery cycles, e.g. ['A','B','C','D']"),
         replication: z.array(z.string()).optional().describe("For replication: replication cycles"),
         quantile_breaks: z.array(z.number()).optional(),
+        exclude_first_years: z.number().min(0).max(15).optional().describe("Mortality outcomes only: leave out people followed for less than this many years (deaths and others), e.g. 2, to reduce reverse causation"),
+        mortality: z.boolean().optional().describe("PheWAS only: include the mortality outcomes when no targets are given (default true)"),
+        min_events: z.number().int().min(10).optional().describe("Mortality outcomes only: minimum deaths per exposure (default 50)"),
         min_n_after: z.number().int().optional().describe("Minimum participants per cycle after criteria (default 200)"),
       },
     },
@@ -276,7 +281,7 @@ export function createServer(cfg: StudioConfig): McpServer {
     "get_results",
     {
       title: "Get results of a step",
-      description: "Associations from a finished step: β (SD units), 95% CI, p, FDR q, I², number of cycles k and total n. For replication steps also returns discovery/replication estimates; for stratified steps, per-stratum results and heterogeneity.",
+      description: "Associations from a finished step: β (SD units), 95% CI, p, FDR q, I², number of cycles k and total n. For deaths: hazard_ratio with hr_low and hr_high, and n_deaths (estimate is then the log hazard ratio). For replication steps also returns discovery/replication estimates; for stratified steps, per-stratum results and heterogeneity.",
       inputSchema: {
         step_id: z.string(),
         model: MODEL,

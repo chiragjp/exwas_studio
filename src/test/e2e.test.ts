@@ -193,7 +193,7 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
 
   // PheWAS (reverse) study for cotinine
   const { m: p } = await studio2.newStudy({ anchorType: "exposure", variable: "LBXCOT" });
-  const { step: pscan } = await studio2.addAnalysis(p, { type: "scan", title: "PheWAS", rationale: "test", prespecified: true, params: { models: [6] }, run: false });
+  const { step: pscan } = await studio2.addAnalysis(p, { type: "scan", title: "PheWAS", rationale: "test", prespecified: true, params: { models: [6], mortality: false }, run: false });
   await startRun(studio2.store, p, pscan, { reason: "initial", wait: true });
   const ps = summarizeStep(studio2.store, p, pscan)!;
   assert.equal(ps.top[0].target, "BMXBMI");

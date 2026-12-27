@@ -11,7 +11,7 @@
 import fs from "fs";
 import path from "path";
 import { chooseModel, fmtNum, fmtP, hitsTableMarkdown, loadMeta, summarizeStep, targetOf, toHit, type MetaRow } from "./results.js";
-import type { Step, StudyManifest, StudyStore } from "./study.js";
+import { isMortality, type Step, type StudyManifest, type StudyStore } from "./study.js";
 
 export const MODEL_DESCRIPTIONS: Record<number, string> = {
   1: "unadjusted",
@@ -78,6 +78,12 @@ export function bindings(store: StudyStore, m: StudyManifest): Bindings {
       b.set(`${t}.ci_high`, h.ci_high);
       b.set(`${t}.p`, h.p_value);
       b.set(`${t}.q`, h.p_fdr);
+      if (h.hazard_ratio !== undefined) {
+        b.set(`${t}.hr`, h.hazard_ratio);
+        b.set(`${t}.hr_low`, h.hr_low!);
+        b.set(`${t}.hr_high`, h.hr_high!);
+        b.set(`${t}.deaths`, h.n_deaths ?? null);
+      }
     });
     if (sum.extra) {
       for (const [k, v] of Object.entries(sum.extra)) if (typeof v === "number" || v === null) b.set(`${p}.${k}`, v as number | null);
@@ -87,6 +93,8 @@ export function bindings(store: StudyStore, m: StudyManifest): Bindings {
     if (units.length) b.set(`${p}.cycles`, units.map((u) => SERIES_LABEL[u] ?? u).join(", "));
     const nMax = rows.reduce((mx, r) => Math.max(mx, Number(r.n_total ?? 0)), 0);
     if (nMax) b.set(`${p}.n_max`, nMax);
+    const dMax = rows.reduce((mx, r) => Math.max(mx, Number(r.n_events ?? 0)), 0);
+    if (dMax) b.set(`${p}.deaths_max`, dMax);
     for (const r of rows) {
       const t = targetOf(m, r);
       const suffix = r.term === "expo" ? "" : `.${r.term}`;
@@ -102,6 +110,12 @@ export function bindings(store: StudyStore, m: StudyManifest): Bindings {
         b.set(`${base}.i2`, h.i_squared);
         b.set(`${base}.k`, h.k);
         b.set(`${base}.n`, h.n_total);
+        if (h.hazard_ratio !== undefined) {
+          b.set(`${base}.hr`, h.hazard_ratio);
+          b.set(`${base}.hr_low`, h.hr_low!);
+          b.set(`${base}.hr_high`, h.hr_high!);
+          b.set(`${base}.deaths`, h.n_deaths ?? null);
+        }
       };
       add(`${p}.hit.${t}${suffix}${strat}.m${r.model_number}`);
       if (r.model_number === sum.model) add(`${p}.hit.${t}${suffix}${strat}`);
@@ -140,13 +154,16 @@ export function renderText(text: string, b: Bindings): { text: string; unresolve
 export function generateMethods(store: StudyStore, m: StudyManifest): string {
   const P: string[] = [];
   const isEx = m.anchor.type === "phenotype";
-  const anchorName = m.anchor.description ? `${m.anchor.description} (${m.anchor.variable})` : m.anchor.variable;
+  const deathAnchor = isEx && isMortality(m.anchor.variable);
+  const anchorName = m.anchor.description ? `${deathAnchor ? m.anchor.description.replace(/^D/, "d") : m.anchor.description} (${m.anchor.variable})` : m.anchor.variable;
   const scans = m.steps.filter((s) => done(store, s) && s.type !== "atlas_seed" && s.type !== "replication");
   const allUnits = new Set<string>();
   let nTargets = 0;
+  let anyDeaths = deathAnchor;
   for (const s of scans) {
     const rows = loadMeta(store, m, s);
     unitsOf(rows).forEach((u) => allUnits.add(u));
+    anyDeaths ||= rows.some((r) => r.effect === "log_hr");
     nTargets = Math.max(nTargets, new Set(rows.map((r) => targetOf(m, r))).size);
   }
   const cycles = [...allUnits].sort().map((u) => SERIES_LABEL[u] ?? u);
@@ -157,20 +174,39 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
       (m.population.criteria
         ? `Analyses were restricted to ${m.population.label}, defined as participants meeting \`${m.population.criteria}\`; criteria variables were linked by participant identifier (SEQN) within each cycle. `
         : "All participants with non-missing data were eligible. ") +
-      `Within each cycle, an ${isEx ? "exposure" : "phenotype"} was analysed when at least 500 participants had both measurements in that cycle (the atlas threshold)${m.population.criteria ? `, and at least ${scans.map((x) => Number((x.params as any).min_n_after ?? 200)).reduce((a, b) => Math.min(a, b), 200)} remained after applying the inclusion criteria` : ""}.`,
+      (deathAnchor
+        ? `Each exposure was analysed in the cycles where at least 500 participants had it measured. `
+        : `Within each cycle, an ${isEx ? "exposure" : "phenotype"} was analysed when at least 500 participants had both measurements in that cycle (the atlas threshold)${m.population.criteria ? `, and at least ${scans.map((x) => Number((x.params as any).min_n_after ?? 200)).reduce((a, b) => Math.min(a, b), 200)} remained after applying the inclusion criteria` : ""}.`),
   );
+  if (anyDeaths) {
+    const minDeaths = Math.min(...scans.map((x) => Number((x.params as any).min_events ?? 50)), 50);
+    P.push(
+      `Vital status and underlying cause of death came from the NHANES public-use linkage to the National Death Index, with follow-up to 31 December 2019, for adults aged 18 years or older in survey cycles 1999–2000 to 2017–2018. Follow-up ran from the examination (from the interview for people who were not examined) to death or the end of follow-up. An exposure was analysed when the sample included at least ${minDeaths} deaths.`,
+    );
+  }
 
   P.push("### Statistical analysis");
   const primary = MODEL_DESCRIPTIONS[m.primary_model] ?? `model ${m.primary_model}`;
-  P.push(
+  const cox =
+    "using survey-weighted Cox proportional hazards models (R package survey; svycoxph) that pooled all cycles, with weights divided by the number of cycles, design strata nested within cycle, and a separate baseline hazard for each cycle. " +
+    "Hazard ratios are per standard deviation of the exposure, or relative to the lowest level for categorical exposures. For a specific cause of death, participants who died of another cause were censored at death. Heterogeneity between cycles (I²) was computed from cycle-specific Cox models in cycles with at least 20 deaths.";
+  if (deathAnchor) {
+    P.push(
+      `We conducted an exposome-wide association study (ExWAS) of ${anchorName}${nTargets ? ` across ${nTargets} exposures` : ""}, ${cox} ` +
+        `Continuous exposures were log10-transformed (zeros replaced by the square root of the minimum positive value) and standardised; ordinal exposures were standardised without transformation. ` +
+        `The primary model adjusted for ${primary}. Urinary exposures were additionally adjusted for urinary creatinine and dietary exposures for total energy intake. ` +
+        "We controlled the false discovery rate within each scan with the Benjamini–Hochberg procedure (q < 0.05) and also report Bonferroni-corrected significance.",
+    );
+  } else P.push(
     `We conducted an ${isEx ? `exposome-wide association study (ExWAS) of ${anchorName}` : `phenome-wide association study (PheWAS) of ${anchorName}`}${nTargets ? ` across ${nTargets} ${isEx ? "exposures" : "phenotypes"}` : ""}. ` +
       `Each ${isEx ? "exposure" : "phenotype"} was associated with the ${isEx ? "phenotype" : "exposure"} separately in each survey cycle using survey-weighted linear regression (R package survey; svyglm) accounting for primary sampling units, strata and the appropriate examination, subsample or dietary weight. ` +
       `Phenotypes were standardised to unit standard deviation. Continuous exposures were log10-transformed (zeros replaced by the square root of the minimum positive value) and standardised; ordinal exposures were standardised without transformation; categorical exposures were modelled as indicator variables relative to the lowest level. ` +
       `The primary model adjusted for ${primary}. Urinary exposures were additionally adjusted for urinary creatinine and dietary exposures for total energy intake, following the atlas.`,
   );
-  P.push(
+  if (!deathAnchor) P.push(
     "Cycle-specific estimates were combined with unrestricted weighted least squares (UWLS) meta-analysis (Stanley & Doucouliagos, 2013), and heterogeneity across cycles was summarised with I². " +
-      "We controlled the false discovery rate within each scan with the Benjamini–Hochberg procedure (q < 0.05) and also report Bonferroni-corrected significance.",
+      "We controlled the false discovery rate within each scan with the Benjamini–Hochberg procedure (q < 0.05) and also report Bonferroni-corrected significance." +
+      (anyDeaths ? ` Mortality outcomes were analysed ${cox}` : ""),
   );
 
   const typeText = (s: Step): string | null => {
@@ -179,15 +215,16 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
     const models = Array.isArray(pr.models) ? (pr.models as number[]).map((n) => MODEL_DESCRIPTIONS[n] ?? n).join("; ") : null;
     switch (s.type) {
       case "atlas_seed":
+        if (deathAnchor) return `The starting point was a previously computed set of hazard ratios for ${anchorName} (step ${s.id}).`;
         return `The starting point was the published atlas estimate set for ${anchorName} (step ${s.id}).`;
       case "scan":
         return `${tag} (step ${s.id}): ${s.title}.${models ? ` Models: ${models}.` : ""}${pr.series ? ` Cycles: ${(pr.series as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")}.` : ""}`;
       case "replication":
-        return `${tag} (step ${s.id}): to assess internal replication, cycles ${(pr.discovery as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} formed a discovery set and cycles ${(pr.replication as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} a replication set, each meta-analysed separately. An association was considered replicated when it reached FDR q < ${pr.fdr ?? 0.05} in discovery and p < ${pr.replication_alpha ?? 0.05} in replication with the same direction of effect.`;
+        return `${tag} (step ${s.id}): to assess internal replication, cycles ${(pr.discovery as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} formed a discovery set and cycles ${(pr.replication as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")} a replication set, each ${deathAnchor ? "analysed" : "meta-analysed"} separately. An association was considered replicated when it reached FDR q < ${pr.fdr ?? 0.05} in discovery and p < ${pr.replication_alpha ?? 0.05} in replication with the same direction of effect.`;
       case "stratified":
-        return `${tag} (step ${s.id}): analyses were repeated within strata (${(pr.strata as Array<{ label: string; criteria: string }>).map((x) => `${x.label}: \`${x.criteria}\``).join("; ")}); ${pr.heterogeneity_method === "cochran" ? "differences between strata were tested with Cochran's Q on the meta-analytic estimates." : "differences between strata were tested with a survey-weighted regression pooling all cycles (weights divided by the number of cycles, design strata nested within cycle) that included an exposure × stratum interaction, with the outcome and exposure standardised on the combined sample and adjustment for cycle; the interaction was tested against the design's residual degrees of freedom and the false discovery rate was controlled across exposures. Exposures with fewer than ${pr.min_variation ?? 10} participants per stratum whose value differed from the most common value (typically non-detects) were not tested, because the interaction test is unreliable with so little variation."}${pr.null_splits ? ` To calibrate this test, it was repeated in ${pr.null_splits} random pseudo-stratifications that shuffled stratum labels within each cycle (keeping stratum sizes), giving the number of between-stratum differences expected by chance.` : ""}`;
+        return `${tag} (step ${s.id}): analyses were repeated within strata (${(pr.strata as Array<{ label: string; criteria: string }>).map((x) => `${x.label}: \`${x.criteria}\``).join("; ")}); ${pr.heterogeneity_method === "cochran" ? "differences between strata were tested with Cochran's Q on the meta-analytic estimates." : `differences between strata were tested with a survey-weighted regression (a Cox model for deaths) pooling all cycles (weights divided by the number of cycles, design strata nested within cycle) that included an exposure × stratum interaction, with the outcome and exposure standardised on the combined sample and adjustment for cycle; the interaction was tested against the design's residual degrees of freedom and the false discovery rate was controlled across exposures. Exposures with fewer than ${pr.min_variation ?? 10} participants per stratum whose value differed from the most common value (typically non-detects) were not tested, because the interaction test is unreliable with so little variation.`}${pr.null_splits ? ` To calibrate this test, it was repeated in ${pr.null_splits} random pseudo-stratifications that shuffled stratum labels within each cycle (keeping stratum sizes), giving the number of between-stratum differences expected by chance.` : ""}`;
       case "sensitivity":
-        return `${tag} (step ${s.id}): ${s.title}.${pr.extra_covariates ? ` Models were additionally adjusted for ${(pr.extra_covariates as string[]).join(", ")}.` : ""}${pr.criteria && pr.criteria !== m.population.criteria ? ` The sample was restricted to \`${pr.criteria}\`.` : ""}`;
+        return `${tag} (step ${s.id}): ${s.title}.${pr.extra_covariates ? ` Models were additionally adjusted for ${(pr.extra_covariates as string[]).join(", ")}.` : ""}${pr.criteria && pr.criteria !== m.population.criteria ? ` The sample was restricted to \`${pr.criteria}\`.` : ""}${pr.exclude_first_years ? ` Participants with less than ${pr.exclude_first_years} years of follow-up were excluded to reduce reverse causation.` : ""}`;
       case "dose_response":
         return `${tag} (step ${s.id}): to examine the shape of association, continuous exposures were categorised at survey-weighted quantiles (${((pr.quantile_breaks as number[]) ?? [0, 0.25, 0.5, 0.75, 1]).join(", ")}) and compared with the lowest category.`;
       case "vibration":
@@ -261,7 +298,7 @@ export function table1(store: StudyStore, m: StudyManifest, topN = 20): string {
   const hits = rows.filter((r) => r.model_number === model).sort((a, b) => a.p_value - b.p_value).slice(0, topN).map((r) => toHit(m, r));
   const few = hits.filter((h) => (h.k ?? 0) < 3).length;
   const note = few ? ` ${few} of these rest on fewer than 3 survey cycles (k < 3); treat them as less reliable.` : "";
-  return `**Table 1.** Top ${hits.length} associations with ${m.anchor.description ?? m.anchor.variable} (step ${step.id}, ${MODEL_DESCRIPTIONS[model] ?? `model ${model}`}). β is per SD of the log10 exposure, in SD units of the phenotype.${note}\n\n${hitsTableMarkdown(hits)}`;
+  return `**Table 1.** Top ${hits.length} associations with ${m.anchor.description ?? m.anchor.variable} (step ${step.id}, ${MODEL_DESCRIPTIONS[model] ?? `model ${model}`}). ${hits[0]?.hazard_ratio !== undefined && isMortality(m.anchor.variable) ? "HR, hazard ratio per SD of the log10 exposure (or vs the lowest level)" : "β is per SD of the log10 exposure, in SD units of the phenotype"}.${note}\n\n${hitsTableMarkdown(hits)}`;
 }
 
 export function analysisLog(m: StudyManifest): string {
@@ -299,6 +336,12 @@ export function rigorChecklist(store: StudyStore, m: StudyManifest, sections: Ma
     { check: "Population restriction is justified", ok: !m.population.criteria || m.question.length > 0 || m.journal.some((j) => j.kind === "note"), detail: m.population.criteria ? `criteria: ${m.population.criteria}` : "no restriction" },
     { check: "Internal replication across cycles", ok: finished.some((s) => s.type === "replication"), detail: "add a replication step (discovery vs replication cycles)" },
     { check: "Robustness to adjustment (sensitivity or vibration)", ok: finished.some((s) => s.type === "sensitivity" || s.type === "vibration"), detail: "add a sensitivity or vibration step" },
+    ...(isMortality(m.anchor.variable)
+      ? [
+          { check: "Early deaths excluded in a sensitivity step (reverse causation)", ok: finished.some((s) => Number((s.params as any).exclude_first_years ?? 0) >= 1), detail: "add a sensitivity step with exclude_first_years = 2" },
+          { check: "Smoking adjusted in at least one step", ok: finished.some((s) => ((s.params as any).extra_covariates ?? []).some((v: string) => /^(LBXCOT|SMQ|SMD)/.test(v))), detail: "add a sensitivity step with extra_covariates LBXCOT or SMQ020" },
+        ]
+      : []),
     { check: "Analyses labelled pre-specified vs exploratory", ok: true, detail: `${pre} of ${m.steps.length} steps pre-specified` },
     { check: "Every step re-runnable from raw data", ok: scans.every((s) => !!store.lastRun(s, "done")?.engine_sha256), detail: "run_all.R + steps/*/analysis.R" },
   ];

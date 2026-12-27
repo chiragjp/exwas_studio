@@ -16,6 +16,7 @@ years <- c(A = 1999, B = 2001, C = 2003, D = 2005, E = 2007, F = 2009)
 sfx <- function(base, s) if (s == "A") base else paste0(base, "_", s)
 N <- 1000
 
+deaths <- list()
 table_names <- list(); var_names <- list(); levels_tab <- list(); seqn0 <- 0
 add_vars <- function(tab, s, vars, descs) {
   var_names[[length(var_names) + 1]] <<- tibble(Variable.Name = vars, Variable.Description = descs, Data.File.Name = tab, Begin.Year = years[[s]])
@@ -47,6 +48,16 @@ for (s in series) {
   diab <- rbinom(N, 1, .12)
   glu <- 95 + 4 * scale(log10(cd))[, 1] + 6 * diab + 0.1 * age + rnorm(N, 0, 10) + 2 * (sex == 1)
   bmi <- 27 - 1.2 * scale(log10(cot))[, 1] + 0.8 * scale(log10(pb))[, 1] + rnorm(N, 0, 5)
+  # Linked deaths. Truth: per SD of log cadmium, log HR 0.6 for cancer and 0 for heart disease;
+  # lead has no effect, but rises with age, which does (so it must vanish once age is adjusted).
+  rng <- .Random.seed  # restored below, so the rest of the fixture does not depend on this block
+  haz <- function(lp, base) rexp(N, base * exp(0.05 * (age - 50) + lp))
+  t_cancer <- haz(0.6 * scale(log10(cd))[, 1], .010); t_heart <- haz(0, .010); t_other <- haz(0, .004)
+  t_all <- pmin(t_cancer, t_heart, t_other); end <- 2020 - years[[s]] - runif(N, 0, 1.5); died <- t_all < end; adult <- age >= 18
+  cause <- ifelse(t_all == t_cancer, 2, ifelse(t_all == t_heart, 1, 10)); months <- pmax(1, round(12 * pmin(t_all, end)))
+  deaths[[s]] <- tibble(SEQN = seqn, eligstat = ifelse(adult, 1, 2), mortstat = ifelse(adult, as.integer(died), NA), ucod_leading = ifelse(adult & died, cause, NA),
+                        diabetes = NA, hyperten = NA, permth_int = ifelse(adult, months, NA), permth_exm = ifelse(adult, months, NA))
+  .Random.seed <- rng
   cd[sample(N, 20)] <- 0  # values at zero exercise the atlas zero replacement
   keep_lab <- sample(c(TRUE, FALSE), N, TRUE, prob = c(.85, .15))
 
@@ -74,6 +85,10 @@ for (s in series) {
   }
   for (t in c(l06, ph, smq, lab, bmx, diq)) table_names[[length(table_names) + 1]] <- tibble(Data.File.Name = t, series = s, component = sub("_[A-Z]$", "", t), Begin.Year = years[[s]])
 }
+dbWriteTable(con, "mortality", bind_rows(deaths))
+# the pre-computed all-cause scan that exposomeql stores beside the data
+dbWriteTable(con, "mortality_exwas", tibble(exposure = c("LBXBCD", "LBXBPB"), log_hr = c(.3, .01), hr = exp(log_hr), hr_lower = exp(log_hr - .1), hr_upper = exp(log_hr + .1),
+                                            p_value = 2 * pnorm(-abs(log_hr / .051)), n = 4000, n_events = 900, n_cycles = 6, cycles = "A,B,C,D,E,F", median_followup_years = 12, model = "", error = NA_character_))
 dbWriteTable(con, "table_names_epcf", bind_rows(table_names))
 dbWriteTable(con, "variable_names_epcf", bind_rows(var_names))
 dbWriteTable(con, "e_variable_levels", bind_rows(levels_tab))

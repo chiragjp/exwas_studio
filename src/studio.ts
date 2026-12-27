@@ -10,7 +10,7 @@ import { changedInputs, dataFingerprint, shortFingerprint } from "./fingerprint.
 import { renderManuscript } from "./paper.js";
 import { compareMeta, chooseModel, loadMeta, type MetaRow } from "./results.js";
 import { isRunning, startRun, syncStudy } from "./runner.js";
-import { nowIso, profileLabel, slugify, statsFamily, StudyStore, type Profile, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
+import { isMortality, nowIso, profileLabel, slugify, statsFamily, StudyStore, type Profile, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
 
 export interface CatalogEntry {
   variable: string;
@@ -23,6 +23,9 @@ export interface CatalogEntry {
   n_cycles?: number;
   first_year?: number;
   last_year?: number;
+  /** Mortality outcomes: linked deaths, and whether a pre-computed scan exists to seed a study. */
+  n_deaths?: number;
+  has_seed?: boolean;
 }
 
 export interface ManhattanPoint {
@@ -35,6 +38,9 @@ export interface ManhattanPoint {
   p_fdr: number | null;
   logp: number;
   r2: number | null;
+  /** "log_hr" when the estimate is a log hazard ratio (mortality). */
+  effect?: string | null;
+  n_events?: number | null;
   k: number | null;
   group: string;
   /** The group's label on the category axis: `group`, or "other" when it is very small. */
@@ -89,7 +95,7 @@ export class Studio {
     const fp = dataFingerprint(this.cfg);
     const tag = `${fp.nhanes?.sha256_head_tail.slice(0, 12) ?? "none"}-${fp.sample_size?.sha256_head_tail.slice(0, 8) ?? "pkg"}`;
     const dir = path.join(this.cfg.studiesDir, ".catalog");
-    const file = path.join(dir, `catalog-${tag}.json`);
+    const file = path.join(dir, `catalog-v2-${tag}.json`);
     if (!fs.existsSync(file)) {
       if (!this.cfg.nhanesDb) throw new Error("No NHANES database configured (EXWAS_STUDIO_NHANES_DB or EXWAS_STUDIO_DATA_DIR).");
       fs.mkdirSync(dir, { recursive: true });
@@ -134,12 +140,26 @@ export class Studio {
     }
     const m = this.store.create({ ...opts, variable, description: entry.description ?? undefined });
     this.current = m.id;
+    if (isMortality(variable) && !entry.has_seed) {
+      // nothing pre-computed for this cause: start with the scan itself
+      const { step } = await this.addAnalysis(m, {
+        type: "scan",
+        title: `Full scan, ${m.population.label}`,
+        rationale: "Starting point: no pre-computed scan exists for this cause of death, so the scan is run from the individual-level data.",
+        prespecified: true,
+        params: {},
+        run: true,
+      });
+      return { m: this.study(m.id), seed: step };
+    }
     const seed = this.store.addStep(m, {
       type: "atlas_seed",
       title: `Atlas ${opts.anchorType === "phenotype" ? "ExWAS" : "PheWAS"} for ${variable}`,
-      rationale: "Starting point: the published exposome-phenome atlas estimates for the anchor variable (all participants).",
+      rationale: isMortality(variable)
+        ? "Starting point: the mortality ExWAS pre-computed for ExposomeQL (Cox models adjusted for age, sex, race/ethnicity, income, education and cycle; all participants)."
+        : "Starting point: the published exposome-phenome atlas estimates for the anchor variable (all participants).",
       prespecified: true,
-      params: { models: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
+      params: { models: isMortality(variable) ? [2] : [1, 2, 3, 4, 5, 6, 7, 8, 9] },
     });
     await startRun(this.store, m, seed, { reason: "initial", wait: true });
     return { m: this.study(m.id), seed };
@@ -149,7 +169,9 @@ export class Studio {
   buildParams(m: StudyManifest, type: StepType, p: Record<string, any>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     const copy = (k: string) => p[k] !== undefined && p[k] !== null && (out[k] = p[k]);
-    ["models", "series", "targets", "criteria", "extra_covariates", "min_n", "min_n_after", "quantile_breaks", "cores"].forEach(copy);
+    ["models", "series", "targets", "criteria", "extra_covariates", "min_n", "min_n_after", "quantile_breaks", "cores", "min_events", "exclude_first_years"].forEach(copy);
+    const deaths = (m.anchor.type === "phenotype" && isMortality(m.anchor.variable)) || (m.anchor.type === "exposure" && ((p.targets as string[] | undefined) ?? []).some(isMortality));
+    if (deaths && !this.store.hasMortality(m)) throw new Error("This study was created before mortality outcomes existed. Upgrade its engine first (study_upgrade_engine).");
     if (typeof out.criteria === "string") {
       const err = validateCriteria(out.criteria);
       if (err) throw new Error(`Invalid criteria: ${err}`);
@@ -167,11 +189,13 @@ export class Studio {
       out.targets = vars;
       out.targets_from = { step_id: src.id, model, filter: thr, n: vars.length };
     }
+    // a PheWAS covers deaths too, unless it is limited to chosen phenotypes
+    if (m.anchor.type === "exposure" && !out.targets && ["scan", "sensitivity", "dose_response", "vibration", "stratified"].includes(type) && this.store.hasMortality(m)) out.mortality = p.mortality !== false;
     switch (type) {
       case "scan":
         break;
       case "sensitivity":
-        if (!out.extra_covariates && !p.criteria) throw new Error("A sensitivity step needs extra_covariates and/or criteria.");
+        if (!out.extra_covariates && !p.criteria && !p.exclude_first_years) throw new Error("A sensitivity step needs extra_covariates, criteria and/or (for deaths) exclude_first_years.");
         break;
       case "dose_response":
         out.quantile = true;
@@ -214,7 +238,7 @@ export class Studio {
         out.source_step_id = src.id;
         out.source_step = `${src.id}-${src.slug}`;
         out.filter = p.filter ?? "fdr";
-        if (p.source_model) out.model = p.source_model;
+        out.model = p.source_model ?? chooseModel(m, loadMeta(this.store, m, src));
         out.max_targets = p.max_targets ?? 100;
         if (p.related_outcomes === false) out.related_outcomes = false;
         break;
@@ -242,7 +266,9 @@ export class Studio {
     if (a.type === "ranges" && raw.category && !raw.targets) raw.targets = await this.exposuresInCategory(String(raw.category));
     const params = this.buildParams(m, a.type, raw);
     const step = this.store.addStep(m, { type: a.type, title: a.title, rationale: a.rationale, prespecified: a.prespecified, params });
-    const quick = a.type === "replication" || a.type === "evidence" || (a.type === "ranges" && Array.isArray(params.targets) && params.targets.length <= 60);
+    // splitting a mortality scan fits its Cox models again
+    const refits = a.type === "replication" && loadMeta(this.store, m, this.store.getStep(m, String(params.source_step_id))).some((r) => r.effect === "log_hr");
+    const quick = (a.type === "replication" && !refits) || a.type === "evidence" || (a.type === "ranges" && Array.isArray(params.targets) && params.targets.length <= 60);
     if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.wait ?? quick });
     return { m: this.study(m.id), step };
   }
