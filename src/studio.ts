@@ -10,7 +10,7 @@ import { changedInputs, dataFingerprint, shortFingerprint } from "./fingerprint.
 import { renderManuscript } from "./paper.js";
 import { compareMeta, chooseModel, loadMeta, type MetaRow } from "./results.js";
 import { isRunning, startRun, syncStudy } from "./runner.js";
-import { isMortality, nowIso, profileLabel, slugify, statsFamily, StudyStore, type Profile, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
+import { isMortality, nowIso, profileLabel, slugify, engineHash, statsFamily, StudyStore, type Profile, validateCriteria, type AnchorType, type Step, type StepType, type StudyManifest } from "./study.js";
 
 export interface CatalogEntry {
   variable: string;
@@ -23,9 +23,8 @@ export interface CatalogEntry {
   n_cycles?: number;
   first_year?: number;
   last_year?: number;
-  /** Mortality outcomes: linked deaths, and whether a pre-computed scan exists to seed a study. */
+  /** Mortality outcomes: linked deaths. */
   n_deaths?: number;
-  has_seed?: boolean;
 }
 
 export interface ManhattanPoint {
@@ -140,12 +139,13 @@ export class Studio {
     }
     const m = this.store.create({ ...opts, variable, description: entry.description ?? undefined });
     this.current = m.id;
-    if (isMortality(variable) && !entry.has_seed) {
-      // nothing pre-computed for this cause: start with the scan itself
+    if (isMortality(variable)) {
+      // The atlas has no deaths, and the mortality tables stored for exposomeql hold false hits from
+      // rarely detected chemicals (p < 1e-100 on a constant), so start with a scan
       const { step } = await this.addAnalysis(m, {
         type: "scan",
         title: `Full scan, ${m.population.label}`,
-        rationale: "Starting point: no pre-computed scan exists for this cause of death, so the scan is run from the individual-level data.",
+        rationale: "Starting point: the scan of every exposure, run from the individual-level data.",
         prespecified: true,
         params: {},
         run: true,
@@ -155,11 +155,9 @@ export class Studio {
     const seed = this.store.addStep(m, {
       type: "atlas_seed",
       title: `Atlas ${opts.anchorType === "phenotype" ? "ExWAS" : "PheWAS"} for ${variable}`,
-      rationale: isMortality(variable)
-        ? "Starting point: the mortality ExWAS pre-computed for ExposomeQL (Cox models adjusted for age, sex, race/ethnicity, income, education and cycle; all participants)."
-        : "Starting point: the published exposome-phenome atlas estimates for the anchor variable (all participants).",
+      rationale: "Starting point: the published exposome-phenome atlas estimates for the anchor variable (all participants).",
       prespecified: true,
-      params: { models: isMortality(variable) ? [2] : [1, 2, 3, 4, 5, 6, 7, 8, 9] },
+      params: { models: [1, 2, 3, 4, 5, 6, 7, 8, 9] },
     });
     await startRun(this.store, m, seed, { reason: "initial", wait: true });
     return { m: this.study(m.id), seed };
@@ -379,8 +377,7 @@ export class Studio {
   upgradeEngine(m: StudyManifest): { changed: boolean; from: string; to: string; backup?: string } {
     const dir = this.store.dir(m.id);
     const from = this.store.engineSha(m);
-    const current = path.join(this.cfg.engineDir, "studio_engine.R");
-    const to = createHash("sha256").update(fs.readFileSync(current)).digest("hex");
+    const to = engineHash(this.cfg.engineDir);
     const sameFiles = fs.readdirSync(this.cfg.engineDir).filter((f) => /\.(R|csv)$/.test(f)).every((f) => {
       const pinned = path.join(dir, "engine", f);
       return fs.existsSync(pinned) && fs.readFileSync(pinned).equals(fs.readFileSync(path.join(this.cfg.engineDir, f)));

@@ -113,8 +113,12 @@ export function slugify(s: string, max = 40): string {
     .replace(/-+$/g, "") || "step";
 }
 
-export function sha256File(file: string): string {
-  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+/** Identifies the statistics of an engine folder: the engine and, where present, the mortality models. */
+export function engineHash(dir: string): string {
+  const h = createHash("sha256").update(fs.readFileSync(path.join(dir, "studio_engine.R")));
+  const deaths = path.join(dir, "studio_mortality.R");
+  if (fs.existsSync(deaths)) h.update(fs.readFileSync(deaths));
+  return h.digest("hex");
 }
 
 /** Validate an inclusion-criteria expression before it reaches R. */
@@ -248,7 +252,7 @@ export class StudyStore {
   }
 
   engineSha(m: StudyManifest): string {
-    return sha256File(path.join(this.dir(m.id), "engine", "studio_engine.R"));
+    return engineHash(path.join(this.dir(m.id), "engine"));
   }
 
   addStep(

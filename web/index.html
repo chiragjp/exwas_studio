@@ -127,7 +127,7 @@ async function loadStudy(openStep) {
   S.lead = null;
   S.study = await api("studies/" + esc($("study").value)); watch();
   const steps = S.study.steps;
-  if (!steps.length) { S.data = null; draw(); options($("step"), []); say("This study has no results to plot yet."); return; }
+  if (!steps.length) { S.data = null; draw(); options($("step"), []); say(S.study.running.length ? "The first scan is running. It takes a few minutes and opens here when it finishes." : "This study has no results to plot yet."); return; }
   options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]), openStep);
   await loadStep();
 }

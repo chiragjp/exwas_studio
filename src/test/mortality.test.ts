@@ -34,11 +34,9 @@ test("mortality studies on the fixture", { skip: !hasR && "Rscript + nhanespewas
     return step;
   };
   assert.equal((await studio.findVariable("death from cancer", "phenotype"))[0].variable, "MORT_CANCER");
-  const { m: all } = await studio.newStudy({ anchorType: "phenotype", variable: "MORT_ALL" });
-  assert.equal(all.primary_model, 2);
-  assert.ok(Math.abs(summarizeStep(studio.store, all, all.steps[0])!.top[0].hazard_ratio! - Math.exp(0.3)) < 1e-6, "seeded from the pre-computed scan");
   const { m: can, seed: canScan } = await studio.newStudy({ anchorType: "phenotype", variable: "MORT_CANCER" });
-  assert.equal(canScan.type, "scan", "no pre-computed scan for this cause in the fixture");
+  assert.equal(can.primary_model, 2);
+  assert.equal(canScan.type, "scan");
   while (studio.store.lastRun(studio.store.getStep(studio.study(can.id), canScan.id))!.status === "running") await new Promise((r) => setTimeout(r, 1000));
   const cm = studio.study(can.id);
   const hit = (step: any, v: string, model: number, study = cm) => loadMeta(studio.store, study, step).find((r) => r.model_number === model && (r.exposure === v || r.phenotype === v) && r.term.startsWith("expo"))!;

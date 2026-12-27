@@ -20,18 +20,18 @@
 
 # code -> underlying cause (ucod_leading recode; NULL = any cause) and its name
 MORTALITY_CAUSES <- list(
-  MORT_ALL        = list(ucod = NULL,    label = "Death from any cause",                                             atlas = "all"),
-  MORT_CVD        = list(ucod = c(1, 5), label = "Death from cardiovascular disease (heart disease or stroke)",      atlas = NA),
-  MORT_HEART      = list(ucod = 1,       label = "Death from heart disease",                                         atlas = "heart"),
-  MORT_STROKE     = list(ucod = 5,       label = "Death from stroke (cerebrovascular disease)",                      atlas = "cerebrovascular"),
-  MORT_CANCER     = list(ucod = 2,       label = "Death from cancer",                                                atlas = "cancer"),
-  MORT_RESP       = list(ucod = 3,       label = "Death from chronic lower respiratory disease",                     atlas = NA),
-  MORT_ACCIDENT   = list(ucod = 4,       label = "Death from accidents (unintentional injuries)",                    atlas = NA),
-  MORT_ALZHEIMER  = list(ucod = 6,       label = "Death from Alzheimer's disease",                                   atlas = NA),
-  MORT_DIABETES   = list(ucod = 7,       label = "Death from diabetes",                                              atlas = "diabetes_ucod"),
-  MORT_FLU        = list(ucod = 8,       label = "Death from influenza or pneumonia",                                atlas = NA),
-  MORT_KIDNEY     = list(ucod = 9,       label = "Death from kidney disease", atlas = "kidney"),
-  MORT_OTHER      = list(ucod = 10,      label = "Death from all other causes",                                      atlas = NA)
+  MORT_ALL        = list(ucod = NULL,    label = "Death from any cause"),
+  MORT_CVD        = list(ucod = c(1, 5), label = "Death from cardiovascular disease (heart disease or stroke)"),
+  MORT_HEART      = list(ucod = 1,       label = "Death from heart disease"),
+  MORT_STROKE     = list(ucod = 5,       label = "Death from stroke (cerebrovascular disease)"),
+  MORT_CANCER     = list(ucod = 2,       label = "Death from cancer"),
+  MORT_RESP       = list(ucod = 3,       label = "Death from chronic lower respiratory disease"),
+  MORT_ACCIDENT   = list(ucod = 4,       label = "Death from accidents (unintentional injuries)"),
+  MORT_ALZHEIMER  = list(ucod = 6,       label = "Death from Alzheimer's disease"),
+  MORT_DIABETES   = list(ucod = 7,       label = "Death from diabetes"),
+  MORT_FLU        = list(ucod = 8,       label = "Death from influenza or pneumonia"),
+  MORT_KIDNEY     = list(ucod = 9,       label = "Death from kidney disease"),
+  MORT_OTHER      = list(ucod = 10,      label = "Death from all other causes")
 )
 MORTALITY_TABLE <- "mortality"
 MORTALITY_SERIES <- LETTERS[1:10]   # linked cycles: 1999-2000 (A) to 2017-2018 (J)
@@ -253,29 +253,4 @@ mortality_scan <- function(con_factory, pairs, opts, chunk = 12) {
   if (any(dead)) outs[dead] <- lapply(jobs[dead], function(v) list(errors = tibble(unit = NA_character_, phenotype = NA_character_, exposure = paste(v, collapse = ","), stage = "worker", message = "the worker process died")))
   all <- function(what) dplyr::bind_rows(lapply(outs, `[[`, what))
   list(meta = all("meta"), per_unit = all("per_unit"), errors = all("errors"), samples = dplyr::distinct(all("samples")))
-}
-
-# Seed for a mortality study: the mortality ExWAS that exposomeql computed and
-# stored beside the NHANES tables (scripts/compute-mortality-exwas*.R).
-mortality_seed <- function(params, out_dir, nhanes_db, min_events = 20) {
-  con <- DBI::dbConnect(RSQLite::SQLite(), nhanes_db, flags = RSQLite::SQLITE_RO)
-  on.exit(DBI::dbDisconnect(con), add = TRUE)
-  cause <- MORTALITY_CAUSES[[params$anchor]]$atlas
-  tab <- if (identical(cause, "all")) "mortality_exwas" else "mortality_exwas_causes"
-  if (is.na(cause) || !DBI::dbExistsTable(con, tab)) stop("no pre-computed mortality ExWAS for ", params$anchor)
-  d <- tibble::as_tibble(if (cause == "all") DBI::dbReadTable(con, tab) else DBI::dbGetQuery(con, sprintf("SELECT * FROM %s WHERE cause = ?", tab), params = list(cause)))
-  d <- d |> dplyr::filter(is.na(error), is.finite(p_value), is.finite(log_hr), hr_lower > 0, is.finite(hr_upper), n_events >= min_events) |> dplyr::distinct(exposure, .keep_all = TRUE)
-  if (!nrow(d)) stop("the pre-computed mortality ExWAS has no results for ", params$anchor)
-  meta <- d |> dplyr::transmute(phenotype = params$anchor, exposure, term = "expo", model_number = 2L, scenario = ATLAS_SCENARIOS[2], estimate = log_hr,
-                                std_error = (log(hr_upper) - log(hr_lower)) / (2 * stats::qnorm(0.975)), statistic = estimate / std_error, p_value,
-                                i_squared = NA_real_, q = NA_real_, k = n_cycles, n_total = n, units = gsub(",", ";", cycles), effect = "log_hr", n_events,
-                                median_years = median_followup_years)
-  # which cycles each exposure came from, for the correlations in the Manhattan plot
-  per_unit <- meta |> dplyr::select(phenotype, exposure, units, model_number, scenario, term) |> tidyr::separate_rows(units, sep = ";") |>
-    dplyr::rename(unit = units) |> dplyr::mutate(estimate = NA_real_, std.error = NA_real_, statistic = NA_real_, p.value = NA_real_, n = NA_real_)
-  meta <- add_multiple_testing(meta) |> annotate(con = con)
-  write_table(meta, out_dir, "meta")
-  write_table(per_unit, out_dir, "per_unit")
-  write_run_info(out_dir, params, list(source = paste("exposomeql", tab), nhanes_db = basename(nhanes_db), min_events = min_events))
-  invisible(meta)
 }

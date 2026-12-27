@@ -126,7 +126,7 @@ export function createServer(cfg: StudioConfig): McpServer {
       });
       const s = studio.store.getStep(m, seed.id);
       const last = studio.store.lastRun(s);
-      if (last?.status === "running") return { study: m.id, title: m.title, folder: studio.store.dir(m.id), population: m.population, step: s.id, status: "running", note: "Nothing is pre-computed for this cause of death, so the full scan is running in the background as the first step; check study_status." };
+      if (last?.status === "running") return { study: m.id, title: m.title, folder: studio.store.dir(m.id), population: m.population, step: s.id, status: "running", note: "The atlas has no deaths, so the full scan is running in the background as the first step (a few minutes); check study_status." };
       return {
         study: m.id,
         title: m.title,

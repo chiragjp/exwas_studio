@@ -466,7 +466,6 @@ default_opts <- function(p) {
 
 # atlas_seed: read the pre-computed atlas results for the study anchor.
 studio_atlas_seed <- function(params, out_dir, atlas_db, nhanes_db) {
-  if (params$anchor_type == "phenotype" && is_mortality(params$anchor)) return(mortality_seed(params, out_dir, nhanes_db))
   acon <- DBI::dbConnect(RSQLite::SQLite(), atlas_db, flags = RSQLite::SQLITE_RO)
   on.exit(DBI::dbDisconnect(acon), add = TRUE)
   col <- if (params$anchor_type == "phenotype") "pvarname" else "evarname"

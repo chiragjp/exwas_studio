@@ -86,9 +86,6 @@ for (s in series) {
   for (t in c(l06, ph, smq, lab, bmx, diq)) table_names[[length(table_names) + 1]] <- tibble(Data.File.Name = t, series = s, component = sub("_[A-Z]$", "", t), Begin.Year = years[[s]])
 }
 dbWriteTable(con, "mortality", bind_rows(deaths))
-# the pre-computed all-cause scan that exposomeql stores beside the data
-dbWriteTable(con, "mortality_exwas", tibble(exposure = c("LBXBCD", "LBXBPB"), log_hr = c(.3, .01), hr = exp(log_hr), hr_lower = exp(log_hr - .1), hr_upper = exp(log_hr + .1),
-                                            p_value = 2 * pnorm(-abs(log_hr / .051)), n = 4000, n_events = 900, n_cycles = 6, cycles = "A,B,C,D,E,F", median_followup_years = 12, model = "", error = NA_character_))
 dbWriteTable(con, "table_names_epcf", bind_rows(table_names))
 dbWriteTable(con, "variable_names_epcf", bind_rows(var_names))
 dbWriteTable(con, "e_variable_levels", bind_rows(levels_tab))

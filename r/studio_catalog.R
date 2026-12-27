@@ -39,12 +39,10 @@ con <- dbConnect(SQLite(), nhanes_db, flags = SQLITE_RO)
 if (dbExistsTable(con, MORTALITY_TABLE)) {
   m <- mortality_frame(con)
   deaths <- colSums(m[names(MORTALITY_CAUSES)])
-  has <- function(cause) !is.na(cause) && if (cause == "all") dbExistsTable(con, "mortality_exwas") else dbExistsTable(con, "mortality_exwas_causes")
   mort <- tibble::tibble(variable = names(deaths), kind = "phenotype", n_partners = n_distinct(ss$evarname), max_n = nrow(m), n_deaths = unname(deaths),
                          description = vapply(MORTALITY_CAUSES, `[[`, "", "label"), category = "mortality",
                          subcategory = ifelse(variable == "MORT_ALL", "all-cause mortality", "cause-specific mortality"),
-                         n_cycles = length(MORTALITY_SERIES), first_year = 1999, last_year = 2017,
-                         has_seed = vapply(MORTALITY_CAUSES, function(x) has(x$atlas), logical(1)))
+                         n_cycles = length(MORTALITY_SERIES), first_year = 1999, last_year = 2017)
   # fewer deaths than one scan needs (min_events) cannot be analysed at all
   cat_tab <- bind_rows(cat_tab, mort[mort$n_deaths >= 50, ])
 }

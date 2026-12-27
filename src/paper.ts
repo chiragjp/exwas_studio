@@ -215,7 +215,6 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
     const models = Array.isArray(pr.models) ? (pr.models as number[]).map((n) => MODEL_DESCRIPTIONS[n] ?? n).join("; ") : null;
     switch (s.type) {
       case "atlas_seed":
-        if (deathAnchor) return `The starting point was a previously computed set of hazard ratios for ${anchorName} (step ${s.id}).`;
         return `The starting point was the published atlas estimate set for ${anchorName} (step ${s.id}).`;
       case "scan":
         return `${tag} (step ${s.id}): ${s.title}.${models ? ` Models: ${models}.` : ""}${pr.series ? ` Cycles: ${(pr.series as string[]).map((u) => SERIES_LABEL[u] ?? u).join(", ")}.` : ""}`;
