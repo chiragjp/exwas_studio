@@ -14,6 +14,7 @@ import { renderManuscript, writeSection } from "../paper.js";
 import { compareMeta, loadMeta, summarizeStep } from "../results.js";
 import { startRun } from "../runner.js";
 import { Studio } from "../studio.js";
+import { createWebServer } from "../web.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const hasPyDuck = spawnSync("python3", ["-c", "import duckdb"], { stdio: "ignore" }).status === 0;
@@ -102,6 +103,46 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
   // figures
   const fig = await studio.figure(m, scan, { kind: "forest" });
   assert.ok(fs.existsSync(fig.png));
+  // Manhattan: lead first, r within the step's population, groups contiguous, cache keyed to the run
+  const man = await studio.manhattan(m, scan, { draw: true });
+  assert.ok(fs.statSync(man.png!).size > 10_000 && fs.existsSync(man.pdf!));
+  const at = (t: string, d = man.data) => d.points.find((p) => p.target === t)!;
+  assert.equal(man.data.lead, "LBXBCD");
+  assert.equal(at("LBXBCD").x_correlation, 1);
+  assert.equal(at("LBXBCD").r, 1);
+  assert.ok(Math.abs(at("LBXBPB").r!) < 0.25, "independent exposures");
+  assert.ok(at("LBXBPB").n_pairs! < 6000 * 0.2, "r uses the diabetes sub-population only");
+  assert.ok(at("LBXBCD").r2! > at("URXMEP").r2!);
+  assert.equal(at("URXMEP").group, "phthalates");
+  for (const g of man.data.groups) assert.ok(man.data.points.filter((p) => p.axis_group === g.group).every((p) => p.x_category >= g.from && p.x_category <= g.to));
+  // r must not depend on the current sample-size file, only on what the step used
+  const emptySizes = path.join(tmp, "sizes.csv");
+  fs.writeFileSync(emptySizes, "pvarname,evarname,n,e_table_name,p_table_name\nBMXBMI,LBXPFOA,900,X,Y\n");
+  const other = new Studio({ ...cfg, sampleSizeFile: emptySizes });
+  assert.equal(at("LBXBPB", (await other.manhattan(m, scan, {})).data).r, at("LBXBPB").r);
+  assert.ok((await studio.manhattan(m, m.steps[0], {})).data.n_with_r >= 4, "the atlas seed gets correlations too");
+  const led = await studio.manhattan(m, scan, { lead: "LBXCOT", order: "category", rankBy: "r2", draw: true });
+  assert.equal(at("LBXCOT", led.data).x_correlation, 1);
+  assert.equal(led.data.lead_is_top, false);
+  await assert.rejects(() => studio.manhattan(m, strat, {}), /choose a stratum/);
+  assert.equal((await studio.manhattan(m, strat, { stratum: "women" })).data.points.length > 0, true);
+
+  // the local page's server
+  const web = createWebServer(cfg);
+  await new Promise<void>((r) => web.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(web.address() as { port: number }).port}`;
+  try {
+    assert.match(await (await fetch(base)).text(), /<title>exwas-studio/);
+    const got = (await (await fetch(`${base}/api/studies/${m.id}/${scan.id}/manhattan`)).json()) as typeof man.data;
+    assert.equal(got.lead, "LBXBCD");
+    assert.equal((await fetch(`${base}/api/studies`, { method: "POST", headers: { origin: "http://evil.example" } })).status, 403);
+    assert.equal((await fetch(`${base}/api/studies/..%2F..%2Fetc/s01/manhattan`)).status, 404);
+    assert.equal((await fetch(`${base}/api/studies/${m.id}/${scan.id}/manhattan?lead=../x`)).status, 400);
+  } finally {
+    web.close();
+    web.closeAllConnections();
+  }
+
   const conc = await studio.figure(m, scan, { kind: "concordance", compareStep: m.steps[0] });
   assert.ok(fs.existsSync(conc.pdf));
 

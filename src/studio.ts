@@ -25,6 +25,44 @@ export interface CatalogEntry {
   last_year?: number;
 }
 
+export interface ManhattanPoint {
+  target: string;
+  term: string;
+  description: string | null;
+  estimate: number;
+  std_error: number;
+  p: number;
+  p_fdr: number | null;
+  logp: number;
+  r2: number | null;
+  k: number | null;
+  group: string;
+  /** The group's label on the category axis: `group`, or "other" when it is very small. */
+  axis_group: string;
+  /** Spearman r with the lead; null when too few people have both. */
+  r: number | null;
+  n_pairs: number | null;
+  x_correlation: number;
+  x_category: number;
+}
+
+export interface ManhattanData {
+  model: number;
+  rank_by: "p" | "r2";
+  lead: string;
+  lead_is_top: boolean;
+  /** Why this variable leads, in words. */
+  lead_rule: string;
+  anchor_type: AnchorType;
+  n_variables: number;
+  n_with_r: number;
+  criteria: string;
+  fdr_line: number | null;
+  groups: Array<{ group: string; group_order: number; from: number; to: number }>;
+  points: ManhattanPoint[];
+  source_run?: string;
+}
+
 export function runR(cfg: StudioConfig, script: string, args: string[], cwd?: string): Promise<{ code: number; log: string }> {
   return new Promise((resolve) => {
     const child = spawn(cfg.rscript, [script, ...args], { env: rEnv(cfg), cwd });
@@ -329,6 +367,58 @@ export class Studio {
     this.store.journal(m, "note", `Engine upgraded ${from.slice(0, 8)} → ${to.slice(0, 8)}; previous engine kept in ${path.relative(dir, backup)}. Steps whose statistics version changed are stale until refreshed.`);
     this.store.save(m);
     return { changed: true, from, to, backup };
+  }
+
+  // ---------------------------------------------------------------- manhattan
+  /**
+   * The numbers behind a Manhattan-style plot (r/studio_manhattan.R), and the PNG/PDF if `draw`.
+   * Without `draw`, a file made from the step's latest run is reused.
+   */
+  async manhattan(m: StudyManifest, step: Step, opts: { model?: number; order?: "correlation" | "category"; rankBy?: "p" | "r2"; lead?: string; stratum?: string; topN?: number; draw?: boolean }) {
+    if (["replication", "evidence", "ranges"].includes(step.type)) throw new Error(`A Manhattan plot needs a scan-type step; ${step.id} is a ${step.type} step.`);
+    const rows = loadMeta(this.store, m, step);
+    if (!rows.length) throw new Error(`${step.id} has no results yet.`);
+    const strata = [...new Set(rows.map((r) => r.stratum).filter(Boolean))] as string[];
+    if (strata.length && !strata.includes(opts.stratum ?? "")) throw new Error(`${step.id} is stratified; choose a stratum: ${strata.join(", ")}`);
+    if (!strata.length && opts.stratum) throw new Error(`${step.id} is not stratified.`);
+    const model = chooseModel(m, rows, opts.model);
+    const rankBy = opts.rankBy ?? "p";
+    const order = opts.order ?? "correlation";
+    const figDir = path.join(this.store.dir(m.id), "figures");
+    fs.mkdirSync(figDir, { recursive: true });
+    const clean = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "_");
+    const base = clean(`${step.id}-manhattan-by-${rankBy}${opts.lead ? `-lead-${opts.lead}` : ""}${opts.stratum ? `-${opts.stratum}` : ""}-m${model}`);
+    const name = opts.draw ? `${base}-${order}` : base;
+    const dataFile = path.join(figDir, `${base}.data.json`);
+    // Figure code, not statistics: every study uses the current copy, and its pinned engine stays as it is.
+    const script = path.join(this.store.dir(m.id), "engine", "studio_manhattan.R");
+    const current = fs.readFileSync(path.join(this.cfg.engineDir, "studio_manhattan.R"));
+    if (!fs.existsSync(script) || !fs.readFileSync(script).equals(current)) fs.writeFileSync(script, current);
+    // Everything the numbers depend on: the step's run, the data, and this code.
+    const sourceRun = [this.store.lastRun(step, "done")?.run_id ?? "none", shortFingerprint(dataFingerprint(this.cfg)), createHash("sha256").update(current).digest("hex").slice(0, 12)].join("|");
+    if (!opts.draw && fs.existsSync(dataFile)) {
+      const cached = JSON.parse(fs.readFileSync(dataFile, "utf8")) as ManhattanData;
+      if (cached.source_run === sourceRun) return { data: cached, data_file: dataFile, model };
+    }
+    const spec = {
+      step_dir: path.relative(figDir, path.dirname(this.store.outputDir(m, step))),
+      model,
+      order,
+      rank_by: rankBy,
+      lead: opts.lead,
+      stratum: opts.stratum,
+      label_n: opts.topN ?? 10,
+      title: `${m.anchor.description ?? m.anchor.variable}: ${step.title}${opts.stratum ? ` (${opts.stratum})` : ""}`,
+      source_run: sourceRun,
+      data_file: `${base}.data.json`,
+      out_base: opts.draw ? name : undefined,
+    };
+    fs.writeFileSync(path.join(figDir, `${name}.json`), JSON.stringify(spec, null, 2));
+    if (opts.draw) fs.writeFileSync(path.join(figDir, `${name}.sh`), `#!/bin/sh\n# Re-draw this figure (needs the NHANES and atlas databases; see run_all.R).\ncd "$(dirname "$0")" && Rscript ../engine/studio_manhattan.R ${name}.json\n`);
+    const r = await runR(this.cfg, script, [`${name}.json`], figDir);
+    if (r.code !== 0) throw new Error(`Manhattan plot failed:\n${r.log.slice(-1500)}`);
+    const data = JSON.parse(fs.readFileSync(dataFile, "utf8")) as ManhattanData;
+    return { data, data_file: dataFile, model, ...(opts.draw ? { png: path.join(figDir, `${name}.png`), pdf: path.join(figDir, `${name}.pdf`) } : {}) };
   }
 
   // ---------------------------------------------------------------- figures

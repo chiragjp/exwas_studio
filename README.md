@@ -47,6 +47,23 @@ paper_write("results", "Of {{s02.n_tests}} exposures, {{s02.n_fdr}} were associa
 paper_render()                                  → paper/manuscript.md (+ unresolved tokens, rigor gaps)
 ```
 
+## Looking at a scan in the browser
+
+```
+npm run web        # builds, then http://localhost:8787 (or: exwas-studio web --port=9000)
+```
+
+The page lists your studies and draws the volcano and Manhattan plots of any scan. It can start a new study from a phenotype or an exposure, and save a Manhattan plot as PNG + PDF. It listens on this machine only.
+
+**Agent chat.** The panel beside the plot takes a question ("is the cadmium finding real?") or a direct request ("repeat this scan in men and women"). For a question the agent plans a few analyses, including one that could prove the finding wrong, logs the plan in the study journal, runs them, decides what to do after each result, and reports everything it ran, null results included. It runs at most 6 steps per message, and finished steps open in the plot. Closing the page or pressing Stop ends the agent; steps already started keep running. The agent pauses while the computer sleeps, so plug a laptop in and keep it open for long questions. It uses [Claude Code](https://claude.com/claude-code) on this computer with your existing sign-in, so install it and run `claude` once first. The chat can find variables, start studies, run and compare analyses, read results, draw figures and change the plot. It cannot touch your files or run commands, and it leaves the manuscript, data refresh and engine upgrades to the full MCP server. Its analyses are logged as exploratory unless you say they were planned. Settings: `EXWAS_STUDIO_CLAUDE_PATH` (where `claude` is), `EXWAS_STUDIO_CHAT_MODEL` (which model).
+
+The **Manhattan plot** (also `make_figure(kind="manhattan")`) has two x-axis orders:
+
+- `correlation`: the top finding (by p, or by R²) is leftmost, and the other variables follow by decreasing |Spearman r| with it. Hits next to the lead may be the same signal; hits far to the right are separate from it. Order by any other variable instead: search for it in the page's "Order by" box, click its point, or pass `lead` to `make_figure`. It need not be a hit. r is computed without survey weights, within each cycle, in people of the step's population who have both measurements, then pooled over cycles. NHANES runs many labs in different subsamples, so some pairs share fewer than 100 people; those are shaded at the right with r unknown.
+- `category`: the nhanespewas exposure groups, ordered by the mean R² of their Bonferroni hits, as in the atlas paper's figure; very small groups are pooled as "other".
+
+With `rank_by="r2"` the top finding is the largest R² among FDR hits estimated in at least 3 cycles (when there are any), because a single small cycle can have a large R² by chance. R² here is an approximate partial R², t²/(t² + n) averaged over cycles; the survey design effect makes it differ from the atlas's R² difference between models.
+
 ## Tools
 
 | Tool | What it does |
@@ -60,7 +77,7 @@ paper_render()                                  → paper/manuscript.md (+ unres
 | `compare_steps` | Concordance between two steps: correlation, sign agreement, hits gained/lost |
 | `study_upgrade_engine` | Re-pin the current engine after an update (old copy kept; affected steps become stale) |
 | `refresh_data` | Check data fingerprints; re-run stale steps; write `CHANGES.md` |
-| `make_figure` | Volcano, forest (optionally by stratum), concordance; PNG + PDF + a script to re-draw |
+| `make_figure` | Volcano, forest (optionally by stratum), concordance, Manhattan (by correlation with the top finding, or by category); PNG + PDF + a script to re-draw |
 | `paper_methods` | Generate Methods from what actually ran |
 | `paper_write`, `paper_render` | Write sections with tokens; render the manuscript with Table 1, analysis log and rigor checklist |
 | `study_note` | Record interpretations and decisions in the study journal |
