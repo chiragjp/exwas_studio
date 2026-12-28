@@ -270,7 +270,14 @@ export function writeSection(store: StudyStore, m: StudyManifest, section: strin
   const dir = path.join(store.dir(m.id), "paper", "sections");
   fs.mkdirSync(dir, { recursive: true });
   const f = path.join(dir, `${name}.md`);
-  fs.writeFileSync(f, markdown.trim() + "\n");
+  const text = markdown.trim() + "\n";
+  // a rewrite must not lose what the author typed into the file
+  if (fs.existsSync(f) && fs.readFileSync(f, "utf8") !== text) {
+    const old = path.join(store.dir(m.id), "paper", "history");
+    fs.mkdirSync(old, { recursive: true });
+    fs.renameSync(f, path.join(old, `${name}-${new Date().toISOString().replace(/[:.]/g, "")}.md`));
+  }
+  fs.writeFileSync(f, text);
   return f;
 }
 
@@ -346,8 +353,8 @@ export function rigorChecklist(store: StudyStore, m: StudyManifest, sections: Ma
   ];
 }
 
-/** Assemble and render paper/manuscript.md. */
-export function renderManuscript(store: StudyStore, m: StudyManifest): { file: string; unresolved: string[]; sections: string[]; rigor: RigorItem[] } {
+/** Assemble and render paper/manuscript.md. `written` lists the sections someone wrote (Methods are generated). */
+export function renderManuscript(store: StudyStore, m: StudyManifest): { file: string; text: string; written: string[]; unresolved: string[]; sections: string[]; rigor: RigorItem[] } {
   const b = bindings(store, m);
   const sections = readSections(store, m);
   const methodsGenerated = generateMethods(store, m);
@@ -375,5 +382,5 @@ export function renderManuscript(store: StudyStore, m: StudyManifest): { file: s
   const stamp = `<!-- rendered by exwas-studio ${new Date().toISOString()} from study ${m.id}; edit paper/sections/*.md, not this file -->\n\n`;
   const file = path.join(store.dir(m.id), "paper", "manuscript.md");
   fs.writeFileSync(file, stamp + text + "\n");
-  return { file, unresolved, sections: ordered, rigor };
+  return { file, text, written: [...sections.keys()], unresolved, sections: ordered, rigor };
 }

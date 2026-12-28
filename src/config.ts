@@ -22,6 +22,8 @@ export interface StudioConfig {
   nhanespewasPath: string | null;
   engineDir: string;
   cores: number | null;
+  /** The chat message being answered; steps added meanwhile record it as `asked`. */
+  question: string | null;
 }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StudioConfig {
     nhanespewasPath: env.NHANESPEWAS_PATH ?? null,
     engineDir: env.EXWAS_STUDIO_ENGINE_DIR ?? findEngineDir(),
     cores: env.EXWAS_STUDIO_CORES ? Number(env.EXWAS_STUDIO_CORES) : null,
+    question: env.EXWAS_STUDIO_QUESTION?.trim().slice(0, 500) || null,
   };
 }
 

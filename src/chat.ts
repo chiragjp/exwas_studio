@@ -13,8 +13,8 @@ import { rEnv, type StudioConfig } from "./config.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = "studio";
 
-/** What the chat may call: explore, analyse, read results. Not the paper, refresh or engine tools. */
-export const CHAT_TOOLS = ["find_variable", "study_new", "study_list", "study_open", "study_status", "add_analysis", "run_step", "get_results", "compare_steps", "profile_ranges", "make_figure", "study_note", "wait_for_step", "show_plot"];
+/** What the chat may call: explore, analyse, read results, write the paper. Not the refresh or engine tools. */
+export const CHAT_TOOLS = ["find_variable", "study_new", "study_list", "study_open", "study_status", "add_analysis", "run_step", "get_results", "compare_steps", "profile_ranges", "make_figure", "study_note", "wait_for_step", "show_plot", "make_example", "paper_methods", "paper_write", "paper_render"];
 
 const PROMPT = `You are the research agent inside the exwas-studio web page. The user sees a volcano or Manhattan plot of the open study next to this chat. They give you a question or a request about associations; you decide which analyses answer it, run them, read the results, and report. You have only the studio's tools.
 
@@ -36,10 +36,20 @@ Rules
 - Deaths are phenotypes: find_variable "mortality" lists death from any cause and from single causes (MORT_ALL, MORT_HEART, MORT_CANCER, ...). Their results are hazard ratios: report hazard_ratio with its interval and n_deaths, never the log value. Two checks matter most for them: a sensitivity step with exclude_first_years 2 (sick people can have altered exposures) and one adjusting for smoking (cotinine LBXCOT, or SMQ020), which the default models leave out.
 - To look up the literature for one variable, run evidence on a step that holds only that variable, with filter "all"; on a full scan it looks up every hit.
 - Whether hits are one signal: make_figure(kind "manhattan", lead) returns the FDR hits most correlated with a lead; sensitivity steps with extra_covariates test it further.
-- Use show_plot when a different plot helps the user see the point: another step, order by a variable, category view or volcano. The page opens a finished step by itself.
+- Use show_plot when a different plot helps the user see the point: another step, order by a variable, category view or volcano. The page opens a finished step by itself, so after several steps the plot is whichever finished last. Before your final report, call show_plot for the one step that best answers the question, and name that step first in the report. When no plot can show the answer (replication and evidence steps have none), say so.
+- make_example packages one association so that others can re-run it. Report whether the numbers were reproduced.
 - Every number must come from a tool result; name the step, e.g. (s03). Say "associated with", never causal language. Point out what weakens a finding: few cycles, high I2, not significant after FDR.
 - If your reply was cut off (for example because the computer slept), read the results again and write the full report; never point to the journal instead.
-- Write plainly and briefly: one short sentence before a batch of tool calls, a final report of at most about 150 words. Short lists are fine; no tables and no headings.`;
+- Write plainly and briefly: one short sentence before a batch of tool calls, a final report of at most about 150 words. Short lists are fine; no tables and no headings.
+
+The paper
+When the user asks for a paper, a draft or a section:
+1. Call study_status and paper_render(list_tokens true). Fix what rigor_gaps lists with analyses first (a scan of every variable when the study only has the atlas seed, replication, a sensitivity or vibration step, and for deaths early deaths excluded and smoking adjusted). Say which you run.
+2. Write title, abstract, introduction, results and discussion with paper_write. Leave methods out: it is generated from what ran. Every result is a token, never a typed number. The results section covers every analysis, null and failed ones included, and says which were exploratory.
+3. The discussion states the limits: cross-sectional data (deaths excepted), confounding, single measurements, heterogeneity, multiple testing.
+4. References: you cannot search the literature here. Cite only papers that an evidence step returned. Everywhere else write [citation needed: what the source must show]. Never write a reference from memory.
+5. If a section already exists, change only what was asked; the earlier text is kept in paper/history.
+6. Call paper_render, fix unresolved tokens, and end by telling the user what still needs them: citations, remaining rigor gaps, and claims that rest on judgement. It is a draft for the author to check, not a finished paper.`;
 
 export interface PageState {
   study?: string;
@@ -55,6 +65,8 @@ export type ChatEvent =
   | { type: "text"; text: string }
   /** What Claude is doing between visible events, so a long pause is never unexplained. */
   | { type: "status"; text: string }
+  /** The model that answers, as Claude Code reports it. */
+  | { type: "model"; model: string }
   /** `note` is the text of a study_note call: the plan, which the user should see. */
   | { type: "tool"; id: string; name: string; note?: string }
   | { type: "tool_done"; id: string; name: string; ok: boolean; error?: string; study?: string; step?: string; plot?: Record<string, unknown> }
@@ -107,6 +119,8 @@ export class StreamReader {
         this.streamed = true;
         out.push({ type: "text", text: e.delta.text });
       }
+    } else if (m.type === "system" && m.subtype === "init" && typeof m.model === "string") {
+      out.push({ type: "model", model: m.model });
     } else if (m.type === "system" && m.subtype === "api_retry") {
       this.phase = "";
       out.push({ type: "status", text: `Claude is not answering${m.error_status ? ` (error ${m.error_status})` : ""}; retrying${m.attempt ? `, attempt ${m.attempt}${m.max_retries ? ` of ${m.max_retries}` : ""}` : ""}` });
@@ -164,7 +178,7 @@ export function runChat(cfg: StudioConfig, opts: { message: string; chat: string
       [SERVER]: {
         command: process.execPath,
         args: [path.join(HERE, "cli.js"), "serve"],
-        env: { ...studioEnv, RSCRIPT_PATH: cfg.rscript, EXWAS_STUDIO_HOME: cfg.studiesDir, EXWAS_STUDIO_WEB: "1", ...(opts.page.study ? { EXWAS_STUDIO_OPEN_STUDY: opts.page.study } : {}) },
+        env: { ...studioEnv, RSCRIPT_PATH: cfg.rscript, EXWAS_STUDIO_HOME: cfg.studiesDir, EXWAS_STUDIO_WEB: "1", EXWAS_STUDIO_QUESTION: opts.message.slice(0, 500), ...(opts.page.study ? { EXWAS_STUDIO_OPEN_STUDY: opts.page.study } : {}) },
       },
     },
   };

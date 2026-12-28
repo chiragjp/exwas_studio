@@ -1,12 +1,13 @@
 /** The page's chat, with test/web/fake-claude.mjs in place of the `claude` command. */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { type ChatEvent, findClaude, StreamReader } from "../chat.js";
 import { loadConfig } from "../config.js";
 import { createWebServer } from "../web.js";
@@ -80,6 +81,44 @@ test("chat runs the studio's tools in the open study", { skip: !hasR && "Rscript
     }
     assert.deepEqual(state.failed, []);
     assert.ok(state.steps.some((s: any) => s.id === "s02"));
+
+    // the step remembers the question, so the page can say what a plot belongs to
+    assert.match(state.steps.find((s: any) => s.id === "s02").asked, /"title":"Women"/);
+    assert.match(state.steps.find((s: any) => s.id === "s01").asked, /study_new/);
+    assert.ok(second.some((e) => e.type === "model" && e.model === "claude-test"));
+
+    // one association as a folder: re-run from the raw data, it gives the reported numbers
+    const fourth = await ask([
+      ["make_example", { step_id: "s02", variable: "LBXBCD" }],
+      ["paper_write", { section: "results", markdown: "In women, {{s02.n_tests}} test(s) [citation needed: x]" }],
+      ["paper_write", { section: "results", markdown: "Second version" }],
+    ], { study }, true);
+    assert.ok(doneOf(fourth, "make_example").ok, doneOf(fourth, "make_example").error);
+    const ex = (await (await fetch(`${base}/api/studies/${study}/s02/example?variable=LBXBCD&model=6`, { method: "POST" })).json()) as any;
+    assert.equal(ex.reproduced, true, JSON.stringify(ex));
+    assert.ok(!fs.existsSync(path.join(ex.folder, "output")));
+    const gz = await fetch(`${base}/api/studies/${study}/examples/${ex.name}.tar.gz`);
+    assert.equal(gz.status, 200);
+    fs.writeFileSync(path.join(tmp, "ex.tar.gz"), Buffer.from(await gz.arrayBuffer()));
+    // not the Sync version: that would block the page server in this process
+    const run = promisify(execFile);
+    await run("tar", ["-xzf", path.join(tmp, "ex.tar.gz"), "-C", tmp]);
+    const { stdout: again } = await run("Rscript", [path.join(tmp, ex.name, "example.R")], { env: { ...process.env, EXWAS_STUDIO_NHANES_DB: cfg.nhanesDb! } });
+    assert.match(again, /Reproduced: every number matches/);
+    // a wrong reported number is noticed
+    const exp = path.join(tmp, ex.name, "expected.json");
+    fs.writeFileSync(exp, fs.readFileSync(exp, "utf8").replace(/"estimate": -?[\d.e-]+/, '"estimate": 9'));
+    assert.match((await run("Rscript", [path.join(tmp, ex.name, "example.R")], { env: { ...process.env, EXWAS_STUDIO_NHANES_DB: cfg.nhanesDb! } })).stdout, /NOT reproduced/);
+    assert.equal((await fetch(`${base}/api/studies/${study}/s02/example?variable=../x&model=6`, { method: "POST" })).status, 400);
+    assert.equal((await fetch(`${base}/api/studies/${study}/examples/..%2Fstudy.tar.gz`)).status, 404);
+
+    // the draft is readable on the page, and a rewrite keeps the earlier text
+    const paper = (await (await fetch(`${base}/api/studies/${study}/paper`)).json()) as any;
+    assert.deepEqual(paper.written, ["results"]);
+    assert.match(paper.text, /Second version/);
+    assert.ok(paper.gaps.length > 0);
+    const kept = fs.readdirSync(path.join(cfg.studiesDir, study, "paper", "history"));
+    assert.equal(kept.length, 1);
 
     // tools outside the chat's list, bad ids and other origins are refused
     const denied = await ask([["refresh_data", {}]], { study }, true);

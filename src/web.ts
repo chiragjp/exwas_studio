@@ -10,9 +10,12 @@ import path from "path";
 import { fileURLToPath } from "url";
 import type { StudioConfig } from "./config.js";
 import { runChat, type PageState } from "./chat.js";
+import { EXAMPLE_STEPS, makeExample } from "./example.js";
+import { renderManuscript } from "./paper.js";
 import { loadMeta, modelsIn } from "./results.js";
 import { syncStudy } from "./runner.js";
 import { Studio } from "./studio.js";
+import type { Step } from "./study.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLOTTABLE = new Set(["atlas_seed", "scan", "stratified", "sensitivity", "dose_response", "vibration"]);
@@ -40,6 +43,13 @@ function readBody(req: http.IncomingMessage, max = 40_000): Promise<string> {
     req.on("end", () => resolve(body));
     req.on("error", reject);
   });
+}
+
+/** What a step analysed, for the line above its plot. */
+function about(s: Step) {
+  const p = s.params as Record<string, any>;
+  const targets = Array.isArray(p.targets) ? p.targets.length : 0;
+  return { asked: s.asked ?? null, created_at: s.created_at, criteria: p.criteria || null, extra_covariates: p.extra_covariates ?? [], exclude_first_years: p.exclude_first_years ?? null, series: p.series ?? null, n_targets: targets || null, targets_from: p.targets_from?.step_id ?? null };
 }
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -84,11 +94,27 @@ export function createWebServer(cfg: StudioConfig): http.Server {
         id: m.id, title: m.title, anchor: m.anchor, population: m.population, primary_model: m.primary_model,
         steps: m.steps.filter((s) => PLOTTABLE.has(s.type)).map((s) => {
           const rows = loadMeta(studio.store, m, s);
-          return { id: s.id, type: s.type, title: s.title, models: modelsIn(rows), strata: [...new Set(rows.map((r) => r.stratum).filter(Boolean))], status: studio.store.lastRun(s)?.status ?? "not run" };
+          return { id: s.id, type: s.type, title: s.title, ...about(s), models: modelsIn(rows), strata: [...new Set(rows.map((r) => r.stratum).filter(Boolean))], status: studio.store.lastRun(s)?.status ?? "not run" };
         }).filter((s) => s.models.length),
+        // steps with results but no plot (replication, evidence): the chat can still cite them
+        unplotted: m.steps.filter((s) => !PLOTTABLE.has(s.type)).map((s) => ({ id: s.id, type: s.type, title: s.title })),
         running: m.steps.filter((s) => studio.store.lastRun(s)?.status === "running").map((s) => ({ id: s.id, title: s.title })),
         failed: m.steps.filter((s) => studio.store.lastRun(s)?.status === "failed").map((s) => ({ id: s.id, title: s.title, error: studio.store.lastRun(s)?.error ?? "see log.txt" })),
       };
+    }
+    if (parts.length === 3 && parts[2] === "paper") {
+      const r = renderManuscript(studio.store, m);
+      return { text: r.text, file: r.file, written: r.written, unresolved: r.unresolved, gaps: r.rigor.filter((x) => !x.ok) };
+    }
+    if (parts.length === 4 && parts[3] === "example") {
+      if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+      const step = studio.store.getStep(m, parts[2]);
+      const variable = q.get("variable") ?? "";
+      const model = Number(q.get("model"));
+      if (!EXAMPLE_STEPS.includes(step.type)) throw new HttpError(400, `a ${step.type} step has no single association to re-run`);
+      if (!/^[A-Za-z0-9_]+$/.test(variable)) throw new HttpError(400, "variable must be a variable code");
+      if (!(Number.isInteger(model) && model >= 1 && model <= 9)) throw new HttpError(400, "model must be 1 to 9");
+      return once(JSON.stringify(["example", m.id, step.id, variable, model]), () => makeExample(studio.store, m, step, variable, model));
     }
     if (parts.length === 4 && parts[3] === "manhattan") {
       const step = studio.store.getStep(m, parts[2]);
@@ -151,6 +177,14 @@ export function createWebServer(cfg: StudioConfig): http.Server {
       const url = new URL(req.url ?? "/", `http://${host}`);
       if (url.pathname === "/") return send(200, "text/html; charset=utf-8", fs.readFileSync(path.resolve(HERE, "..", "web", "index.html")));
       if (url.pathname === "/api/chat") return await chat(req, res);
+      const dl = /^\/api\/studies\/([^/]+)\/(manuscript\.md|examples\/[a-z0-9_-]+\.tar\.gz)$/.exec(url.pathname);
+      if (dl) {
+        const m = load(decodeURIComponent(dl[1]));
+        const file = path.join(studio.store.dir(m.id), dl[2] === "manuscript.md" ? "paper" : "", dl[2]);
+        if (!fs.existsSync(file)) throw new HttpError(404, "not found");
+        res.setHeader("Content-Disposition", `attachment; filename="${dl[2] === "manuscript.md" ? `${m.id}-manuscript.md` : path.basename(file)}"`);
+        return send(200, dl[2] === "manuscript.md" ? "text/markdown; charset=utf-8" : "application/gzip", fs.readFileSync(file));
+      }
       if (!url.pathname.startsWith("/api/")) throw new HttpError(404, "not found");
       send(200, "application/json", JSON.stringify(await api(req, url)));
     } catch (e) {

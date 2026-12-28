@@ -8,6 +8,7 @@ import fs from "fs";
 import path from "path";
 import { z } from "zod";
 import type { StudioConfig } from "./config.js";
+import { makeExample } from "./example.js";
 import { dataFingerprint } from "./fingerprint.js";
 import { bindings, generateMethods, MODEL_DESCRIPTIONS, renderManuscript, writeSection } from "./paper.js";
 import { chooseModel, compareMeta, filterRows, fmtNum, fmtP, loadMeta, loadRanges, rangeView, summarizeStep, toHit } from "./results.js";
@@ -389,6 +390,19 @@ export function createServer(cfg: StudioConfig): McpServer {
         };
       }
       return studio.figure(m, s, { kind: a.kind, model: a.model, topN: a.top_n, compareStep: cmp, stratum: a.stratum, byStratum: a.by_stratum });
+    }),
+  );
+
+  server.registerTool(
+    "make_example",
+    {
+      title: "Make a reproducible example",
+      description: "Package ONE association of a finished step as a small folder that anyone with R and the data can run: the study's R engine, the parameters, the reported numbers and example.R, which re-estimates the association from individual-level data and compares. The example is run once here; `reproduced` says whether every number came back. Takes up to a minute.",
+      inputSchema: { step_id: z.string(), variable: z.string().describe("Exposure (ExWAS) or phenotype (PheWAS) code"), model: MODEL },
+    },
+    safe(async ({ step_id, variable, model }) => {
+      const m = studio.study();
+      return { study: m.id, ...(await makeExample(studio.store, m, studio.store.getStep(m, step_id), variable, model)) };
     }),
   );
 
