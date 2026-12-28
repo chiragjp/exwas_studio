@@ -277,6 +277,9 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       not_covered: ev.filter((r) => r.atlas_can_answer === false).slice(0, topN).map((r) => ({
         target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype, coverage: r.coverage,
       })),
+      ...(ev.some((r) => String(r.coverage) === "only related outcomes in the atlas literature")
+        ? { coverage_note: "\"only related outcomes in the atlas literature\" means the atlas has no entity for this phenotype itself (its NHANES side has none for body size, death or cognition), and the literature shown is for a related outcome named in r/evidence_entity_map.csv. It is context, not support." }
+        : {}),
       related_outcome_literature: ev.filter((r) => Number(r.n_related_records) > 0).slice(0, topN).map((r) => ({
         target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
         related_phenotypes: r.related_phenotypes, papers: r.n_related_papers, external_papers: r.n_related_external_papers,

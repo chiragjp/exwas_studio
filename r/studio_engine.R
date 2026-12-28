@@ -33,7 +33,7 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
 # (scan covers sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 2L, ranges = 2L)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 3L, ranges = 2L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -983,6 +983,8 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
         !phenotype_mapped ~ "phenotype not mapped to the atlas",
         !exposure_in_literature & !phenotype_in_literature ~ "neither variable studied in the atlas literature",
         !exposure_in_literature ~ "exposure not studied in the atlas literature",
+        !phenotype_in_literature & n_related_records > 0 ~ "only related outcomes in the atlas literature",
+        !phenotype_in_literature & related_phenotype_in_literature ~ "only related outcomes in the atlas literature",
         !phenotype_in_literature ~ "phenotype not studied in the atlas literature",
         TRUE ~ "no studies of this pair"),
       # Only "no studies of this pair" is an informative absence; the rest say the atlas cannot answer.
