@@ -132,6 +132,24 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
     assert.match(ctx.examples, /Kidney Diseases/);
     assert.ok((nt.not_looked_up as any[]).every((r) => /no CTD disease term/.test(r.reason)));
 
+    // the reverse lookup: start from the literature, report what the scan says, nulls included
+    fs.appendFileSync(mapFile, "LBXGLU,EAO-0003,related,test only\n");
+    const lit = await run("literature_check", "What this scan says about published findings", { source_step_id: scan.id });
+    const ls = summarizeStep(studio.store, m, lit)!;
+    const lx = ls.extra!;
+    // three non-NHANES glucose papers plus one related-outcome paper; the NHANES-based one is excluded
+    assert.equal(lx.n_published_findings, 4, JSON.stringify(lx));
+    assert.equal((lx.verdicts as Record<string, number>)["this scan finds an association where the paper reported none"], 1, JSON.stringify(lx)); // the paper reported no association; this scan does
+    const all = [...(lx.same_direction as any[]), ...(lx.opposite_direction as any[]), ...(lx.null_here as any[]), ...(lx.found_here_not_in_the_paper as any[]), ...(lx.both_null as any[])];
+    assert.equal(all.length, 4, JSON.stringify(lx)); // every published finding got an estimate from this scan
+    assert.ok(all.every((r) => r.nhanes_variable === "LBXBCD" && r.this_scan && typeof r.this_scan.p_value === "number"), JSON.stringify(all));
+    assert.ok(all.some((r) => r.related_outcome === "y"), JSON.stringify(all)); // the related outcome is labelled, not silently mixed in
+    assert.equal(Object.values(lx.verdicts as Record<string, number>).reduce((a, b) => a + b, 0), 4);
+    // with NHANES-based papers kept, the fourth glucose paper comes back too
+    const litAll = await run("literature_check", "Published findings including NHANES papers", { source_step_id: scan.id, include_nhanes_papers: true });
+    assert.equal(summarizeStep(studio.store, m, litAll)!.extra!.n_published_findings, 4 + 1);
+    fs.writeFileSync(mapFile, mapOrig);
+
     // CTD alone, on a machine without the Evidence Atlas export
     const atlasFile = path.join(data, "exposomeatlas", "parquet", "atlas_associations.parquet");
     fs.renameSync(atlasFile, atlasFile + ".hidden");

@@ -392,7 +392,7 @@ function newChat() {
   C.stop?.(); C.id = crypto.randomUUID(); C.sent = false; C.asked = null; if (S.study) why(); $("fresh").hidden = true;
   log.replaceChildren(el("p", { class: "sub" }, "Ask a question or name an analysis. The studio plans the analyses, runs them in the open study, and reports what held up and what did not. Results open in the plot as they finish."), ...TRY.map((t) => { const b = el("button", { class: "try" }, t); b.addEventListener("click", () => ask(t)); return b; }));
 }
-// a step named in the chat opens its plot; steps without one (replication, evidence) stay text
+// a step named in the chat opens its plot; steps without one (replication, evidence, literature_check) stay text
 const inPlot = (id) => S.study?.steps.some((x) => x.id === id);
 function stepRef(id, label, q) {
   const b = el("button", { class: "ref", type: "button", "data-study": S.study.id, "data-step": id, title: `Show the plot of ${id}` }, label), study = S.study.id;

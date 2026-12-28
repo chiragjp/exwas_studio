@@ -246,6 +246,8 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
       }
       case "evidence":
         return `${tag} (step ${s.id}): associations passing ${pr.filter ?? "fdr"} in step ${pr.source_step_id} were compared with the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com), matching NHANES variables to atlas entities by identifier or shared ontology term. For each association we counted papers and independent cohorts and the direction reported; findings were considered externally supported when non-NHANES studies (≥2 papers and ≥2 cohorts) agreed with the NHANES direction in ≥60% of records. Where the atlas had no entity, or no literature, for the exposure or the phenotype, the association was reported as not covered rather than as lacking evidence${pr.related_outcomes === false ? "" : "; literature on related outcomes (listed in the entity map) was reported separately and not counted as support"}.`;
+      case "literature_check":
+        return `${tag} (step ${s.id}): the comparison with the literature was also run in reverse. Every association the literature layer of the Exposome Evidence Atlas (evidence.exposomeatlas.com) reports for this phenotype was taken, each published exposure was mapped to the NHANES variable measuring it, and this study's own estimate for that exposure in model ${pr.model ?? 6} of step ${pr.source_step_id} was reported whatever its p-value, so that published findings these data do not reproduce are visible alongside those they do${pr.include_nhanes_papers ? "" : "; papers based on NHANES itself were excluded"}. A non-significant estimate here is reported as what these data show for that exposure, not as evidence against the published finding, since populations, exposure contrasts and covariates differ.`;
       default:
         return null;
     }
@@ -359,6 +361,7 @@ export function rigorChecklist(store: StudyStore, m: StudyManifest, sections: Ma
           { check: "Smoking adjusted in at least one step", ok: finished.some((s) => ((s.params as any).extra_covariates ?? []).some((v: string) => /^(LBXCOT|SMQ|SMD)/.test(v))), detail: "add a sensitivity step with extra_covariates LBXCOT or SMQ020" },
         ]
       : []),
+    { check: "Published findings for this phenotype checked against these data", ok: finished.some((s) => s.type === "literature_check"), detail: finished.some((s) => s.type === "literature_check") ? "a literature_check step reports what this scan says about each published finding, nulls included" : "add a literature_check step: the evidence step only looks up this study's own hits, so a published finding these data do not reproduce is never shown" },
     { check: "Analyses labelled pre-specified vs exploratory", ok: true, detail: `${pre} of ${m.steps.length} steps pre-specified` },
     { check: "Every step re-runnable from raw data", ok: scans.every((s) => !!store.lastRun(s, "done")?.engine_sha256), detail: "run_all.R + steps/*/analysis.R" },
   ];

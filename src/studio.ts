@@ -241,6 +241,20 @@ export class Studio {
         if (p.related_outcomes === false) out.related_outcomes = false;
         break;
       }
+      case "literature_check": {
+        const src = this.store.getStep(m, p.source_step_id);
+        if (["replication", "evidence", "literature_check", "ranges"].includes(src.type)) throw new Error(`The literature check reads a scan's estimates; ${src.id} is ${src.type}.`);
+        if (m.anchor.type !== "phenotype") throw new Error("The literature check starts from the literature on an anchor phenotype; this study is anchored on an exposure.");
+        delete out.targets_from;
+        delete out.targets;
+        out.source_step_id = src.id;
+        out.source_step = `${src.id}-${src.slug}`;
+        out.model = p.source_model ?? chooseModel(m, loadMeta(this.store, m, src));
+        out.alpha = p.alpha ?? 0.05;
+        if (p.related_outcomes === false) out.related_outcomes = false;
+        if (p.include_nhanes_papers) out.include_nhanes_papers = true;
+        break;
+      }
       case "ranges": {
         const prof = (p.profile ?? m.anchor.profile) as Profile | undefined;
         if (!prof || typeof prof.age !== "number" || !["male", "female"].includes(prof.sex)) throw new Error("A ranges step needs a profile with at least age (years) and sex ('male' or 'female').");
@@ -266,7 +280,7 @@ export class Studio {
     const step = this.store.addStep(m, { type: a.type, title: a.title, rationale: a.rationale, prespecified: a.prespecified, params });
     // splitting a mortality scan fits its Cox models again
     const refits = a.type === "replication" && loadMeta(this.store, m, this.store.getStep(m, String(params.source_step_id))).some((r) => r.effect === "log_hr");
-    const quick = (a.type === "replication" && !refits) || a.type === "evidence" || (a.type === "ranges" && Array.isArray(params.targets) && params.targets.length <= 60);
+    const quick = (a.type === "replication" && !refits) || a.type === "evidence" || a.type === "literature_check" || (a.type === "ranges" && Array.isArray(params.targets) && params.targets.length <= 60);
     if (a.run) await startRun(this.store, m, step, { reason: "initial", wait: a.wait ?? quick });
     return { m: this.study(m.id), step };
   }
@@ -398,7 +412,7 @@ export class Studio {
    * Without `draw`, a file made from the step's latest run is reused.
    */
   async manhattan(m: StudyManifest, step: Step, opts: { model?: number; order?: "correlation" | "category"; rankBy?: "p" | "r2"; lead?: string; stratum?: string; topN?: number; draw?: boolean }) {
-    if (["replication", "evidence", "ranges"].includes(step.type)) throw new Error(`A Manhattan plot needs a scan-type step; ${step.id} is a ${step.type} step.`);
+    if (["replication", "evidence", "literature_check", "ranges"].includes(step.type)) throw new Error(`A Manhattan plot needs a scan-type step; ${step.id} is a ${step.type} step.`);
     const rows = loadMeta(this.store, m, step);
     if (!rows.length) throw new Error(`${step.id} has no results yet.`);
     const strata = [...new Set(rows.map((r) => r.stratum).filter(Boolean))] as string[];
