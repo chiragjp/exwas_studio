@@ -32,5 +32,20 @@ if (nzchar(atlas_db) && file.exists(atlas_db)) {
   }
   dbDisconnect(acon)
 }
+
+# deaths, from the linked follow-up
+source(file.path(dirname(gsub("~+~", " ", sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1]), fixed = TRUE)), "studio_mortality.R"))
+con <- dbConnect(SQLite(), nhanes_db, flags = SQLITE_RO)
+if (dbExistsTable(con, MORTALITY_TABLE)) {
+  m <- mortality_frame(con)
+  deaths <- colSums(m[names(MORTALITY_CAUSES)])
+  mort <- tibble::tibble(variable = names(deaths), kind = "phenotype", n_partners = n_distinct(ss$evarname), max_n = nrow(m), n_deaths = unname(deaths),
+                         description = vapply(MORTALITY_CAUSES, `[[`, "", "label"), category = "mortality",
+                         subcategory = ifelse(variable == "MORT_ALL", "all-cause mortality", "cause-specific mortality"),
+                         n_cycles = length(MORTALITY_SERIES), first_year = 1999, last_year = 2017)
+  # fewer deaths than one scan needs (min_events) cannot be analysed at all
+  cat_tab <- bind_rows(cat_tab, mort[mort$n_deaths >= 50, ])
+}
+dbDisconnect(con)
 write_json(cat_tab, out_file, dataframe = "rows", na = "null", auto_unbox = TRUE)
 message(sprintf("catalog: %d phenotypes, %d exposures", sum(cat_tab$kind == "phenotype"), sum(cat_tab$kind == "exposure")))

@@ -33,6 +33,7 @@ Rules
 - Do not ask permission. Ask a question only when the request could mean clearly different analyses.
 - Look up codes with find_variable; never guess an NHANES code.
 - Set prespecified to false unless the user says the analysis was planned before seeing results.
+- Deaths are phenotypes: find_variable "mortality" lists death from any cause and from single causes (MORT_ALL, MORT_HEART, MORT_CANCER, ...). Their results are hazard ratios: report hazard_ratio with its interval and n_deaths, never the log value. Two checks matter most for them: a sensitivity step with exclude_first_years 2 (sick people can have altered exposures) and one adjusting for smoking (cotinine LBXCOT, or SMQ020), which the default models leave out.
 - To look up the literature for one variable, run evidence on a step that holds only that variable, with filter "all"; on a full scan it looks up every hit.
 - Whether hits are one signal: make_figure(kind "manhattan", lead) returns the FDR hits most correlated with a lead; sensitivity steps with extra_covariates test it further.
 - Use show_plot when a different plot helps the user see the point: another step, order by a variable, category view or volcano. The page opens a finished step by itself.

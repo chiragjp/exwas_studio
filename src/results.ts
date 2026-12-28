@@ -22,6 +22,9 @@ export interface MetaRow {
   phenotype_desc?: string | null;
   exposure_desc?: string | null;
   stratum?: string;
+  /** "log_hr": the estimate is a log hazard ratio (mortality outcomes); otherwise SD units. */
+  effect?: string | null;
+  n_events?: number | null;
   [key: string]: unknown;
 }
 
@@ -39,6 +42,11 @@ export interface Hit {
   k: number | null;
   n_total: number | null;
   stratum?: string;
+  /** Mortality outcomes only; estimate, std_error and ci_* are then on the log scale. */
+  hazard_ratio?: number;
+  hr_low?: number;
+  hr_high?: number;
+  n_deaths?: number | null;
 }
 
 export const targetOf = (m: StudyManifest, r: MetaRow): string => (m.anchor.type === "phenotype" ? r.exposure : r.phenotype);
@@ -60,6 +68,9 @@ export function toHit(m: StudyManifest, r: MetaRow): Hit {
     k: r.k ?? null,
     n_total: r.n_total ?? null,
     ...(r.stratum ? { stratum: r.stratum } : {}),
+    ...(r.effect === "log_hr"
+      ? { hazard_ratio: Math.exp(r.estimate), hr_low: Math.exp(r.estimate - 1.96 * r.std_error), hr_high: Math.exp(r.estimate + 1.96 * r.std_error), n_deaths: r.n_events ?? null }
+      : {}),
   };
 }
 
@@ -416,9 +427,14 @@ export function fmtP(p: number | null | undefined): string {
 }
 
 export function hitsTableMarkdown(hits: Hit[]): string {
+  if (hits.length && hits.every((h) => h.hazard_ratio !== undefined)) {
+    return `| Variable | Description | Term | HR (95% CI) | p | FDR q | I² | k | n | Deaths |\n|---|---|---|---|---|---|---|---|---|---|\n${hits
+      .map((h) => `| ${h.target} | ${h.description} | ${h.term} | ${fmtNum(h.hazard_ratio, 2)} (${fmtNum(h.hr_low, 2)}, ${fmtNum(h.hr_high, 2)}) | ${fmtP(h.p_value)} | ${fmtP(h.p_fdr)} | ${h.i_squared === null ? "NA" : fmtNum(h.i_squared, 2)} | ${h.k ?? "NA"} | ${h.n_total ?? "NA"} | ${h.n_deaths ?? "NA"} |`)
+      .join("\n")}`;
+  }
   const head = "| Variable | Description | Term | β (95% CI) | p | FDR q | I² | k |\n|---|---|---|---|---|---|---|---|";
   const body = hits
-    .map((h) => `| ${h.target} | ${h.description} | ${h.term} | ${fmtNum(h.estimate)} (${fmtNum(h.ci_low)}, ${fmtNum(h.ci_high)}) | ${fmtP(h.p_value)} | ${fmtP(h.p_fdr)} | ${h.i_squared === null ? "NA" : fmtNum(h.i_squared, 2)} | ${h.k ?? "NA"} |`)
+    .map((h) => `| ${h.target} | ${h.description} | ${h.term} | ${h.hazard_ratio === undefined ? "" : "log HR "}${fmtNum(h.estimate)} (${fmtNum(h.ci_low)}, ${fmtNum(h.ci_high)}) | ${fmtP(h.p_value)} | ${fmtP(h.p_fdr)} | ${h.i_squared === null ? "NA" : fmtNum(h.i_squared, 2)} | ${h.k ?? "NA"} |`)
     .join("\n");
   return `${head}\n${body}`;
 }

@@ -51,6 +51,12 @@ ATLAS_SCENARIOS <- c(
 SERIES_YEARS <- c(A = 1999, B = 2001, C = 2003, D = 2005, E = 2007, F = 2009,
                   G = 2011, H = 2013, I = 2015, J = 2017, K = 2019, L = 2021)
 
+# Mortality outcomes (MORT_ALL, MORT_HEART, ...) live in their own file beside this one.
+local({
+  here <- unlist(lapply(sys.frames(), function(f) f$ofile))
+  source(file.path(dirname(utils::tail(here, 1)), "studio_mortality.R"), local = globalenv())
+})
+
 studio_log <- function(...) {
   message(sprintf("[exwas-studio %s] %s", format(Sys.time(), "%H:%M:%S"), paste0(...)))
 }
@@ -388,6 +394,11 @@ add_multiple_testing <- function(meta, by = character()) {
 
 describe_variables <- function(con, vars) {
   if (!length(vars)) return(tibble(variable = character(), description = character()))
+  deaths <- vars[is_mortality(vars)]
+  if (length(deaths)) {
+    return(dplyr::bind_rows(tibble(variable = deaths, description = unname(vapply(MORTALITY_CAUSES[deaths], `[[`, "", "label"))),
+                            describe_variables(con, setdiff(vars, deaths))))
+  }
   d <- tryCatch(
     dplyr::tbl(con, "variable_names_epcf") |> dplyr::filter(Variable.Name %in% !!vars) |>
       dplyr::select(Variable.Name, Variable.Description) |> dplyr::collect(),
@@ -417,7 +428,7 @@ stats_family <- function(type) {
 }
 
 write_run_info <- function(out_dir, params, extra = list()) {
-  pkgs <- c("nhanespewas", "survey", "dplyr", "DBI", "RSQLite")
+  pkgs <- c("nhanespewas", "survey", "survival", "dplyr", "DBI", "RSQLite")
   versions <- vapply(pkgs, function(p) tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_), "")
   info <- c(list(
     engine_version = STUDIO_ENGINE_VERSION,
@@ -442,7 +453,10 @@ default_opts <- function(p) {
     min_n_after = if (is.null(p$min_n_after)) 200 else p$min_n_after,
     sample_definition = if (is.null(p$sample_definition)) "atlas" else p$sample_definition,
     cores = if (is.null(p$cores)) max(1, min(4, parallel::detectCores() - 1)) else p$cores,
-    min_variation = if (is.null(p$min_variation)) 10L else as.integer(p$min_variation)
+    min_variation = if (is.null(p$min_variation)) 10L else as.integer(p$min_variation),
+    # mortality outcomes only
+    min_events = if (is.null(p$min_events)) 50 else p$min_events,
+    exclude_first_years = if (is.null(p$exclude_first_years)) 0 else p$exclude_first_years
   )
 }
 
@@ -488,6 +502,29 @@ studio_atlas_seed <- function(params, out_dir, atlas_db, nhanes_db) {
   invisible(meta)
 }
 
+# Pairs for a scan. Mortality outcomes come from the linked follow-up, not the sample-size
+# file's phenotypes; a PheWAS includes all of them when `mortality` is set.
+scan_pairs <- function(con, params, opts, targets, series) {
+  if (params$anchor_type == "phenotype" && is_mortality(params$anchor)) return(mortality_pairs(con, params$anchor, targets, series, opts$min_n))
+  pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, setdiff(targets, names(MORTALITY_CAUSES)), series, opts$min_n, isTRUE(params$allow_duplicate_units))
+  if (params$anchor_type != "exposure") return(pairs)
+  deaths <- if (length(targets)) targets[is_mortality(targets)] else if (isTRUE(params$mortality)) names(MORTALITY_CAUSES)
+  if (length(targets) && all(is_mortality(targets))) pairs <- tibble()
+  dplyr::bind_rows(pairs, mortality_pairs(con, deaths, params$anchor, series, opts$min_n))
+}
+
+# Cycle-level estimates and their combination for one set of options.
+scan_estimates <- function(con_factory, pairs, opts) {
+  death <- is_mortality(pairs$pvarname)
+  r <- if (any(!death)) scan_units(con_factory, pairs[!death, , drop = FALSE], opts) else list(per_unit = tibble(), errors = tibble(), samples = tibble())
+  r$meta <- meta_analyze(r$per_unit)
+  if (any(death)) {
+    m <- mortality_scan(con_factory, pairs[death, , drop = FALSE], opts)
+    for (part in names(m)) r[[part]] <- dplyr::bind_rows(r[[part]], m[[part]])
+  }
+  r
+}
+
 # scan: recompute the ExWAS / PheWAS from individual-level data.
 studio_scan <- function(params, out_dir, nhanes_db) {
   load_nhanespewas()
@@ -496,7 +533,7 @@ studio_scan <- function(params, out_dir, nhanes_db) {
   con <- con_factory(); on.exit(DBI::dbDisconnect(con), add = TRUE)
   targets <- if (length(params$targets)) unlist(params$targets) else NULL
   series <- if (length(params$series)) unlist(params$series) else NULL
-  pairs <- nhanes_pairs(con, params$anchor_type, params$anchor, targets, series, opts$min_n, isTRUE(params$allow_duplicate_units))
+  pairs <- scan_pairs(con, params, opts, targets, series)
   if (nrow(pairs) == 0) stop("no eligible (phenotype, exposure, series) pairs for this scan")
   target_col <- if (params$anchor_type == "phenotype") "evarname" else "pvarname"
   no_pairs <- setdiff(targets, pairs[[target_col]])
@@ -509,8 +546,9 @@ studio_scan <- function(params, out_dir, nhanes_db) {
       o <- opts
       o$criteria <- paste(Filter(nzchar, c(if (nzchar(opts$criteria)) sprintf("(%s)", opts$criteria), sprintf("(%s)", s$criteria))), collapse = " & ")
       studio_log("stratum ", s$label, ": ", o$criteria)
-      r <- scan_units(con_factory, pairs, o)
-      r$per_unit$stratum <- s$label
+      r <- scan_estimates(con_factory, pairs, o)
+      if (nrow(r$per_unit)) r$per_unit$stratum <- s$label
+      if (nrow(r$meta)) r$meta$stratum <- s$label
       if (nrow(r$errors)) r$errors$stratum <- s$label
       if (nrow(r$samples)) r$samples$stratum <- s$label
       r
@@ -518,7 +556,7 @@ studio_scan <- function(params, out_dir, nhanes_db) {
     per_unit <- dplyr::bind_rows(purrr::map(all, "per_unit"))
     errors <- dplyr::bind_rows(purrr::map(all, "errors"))
     samples <- dplyr::bind_rows(purrr::map(all, "samples"))
-    meta <- meta_analyze(per_unit, by = "stratum") |> add_multiple_testing(by = "stratum")
+    meta <- dplyr::bind_rows(purrr::map(all, "meta")) |> add_multiple_testing(by = "stratum")
     method <- if (is.null(params$heterogeneity_method)) "interaction" else params$heterogeneity_method
     if (method == "interaction") {
       studio_log("between-stratum test: pooled survey-weighted interaction model")
@@ -547,9 +585,9 @@ studio_scan <- function(params, out_dir, nhanes_db) {
     }
     write_table(annotate(con, het), out_dir, "heterogeneity")
   } else {
-    r <- scan_units(con_factory, pairs, opts)
+    r <- scan_estimates(con_factory, pairs, opts)
     per_unit <- r$per_unit; errors <- r$errors; samples <- r$samples
-    meta <- meta_analyze(per_unit) |> add_multiple_testing()
+    meta <- r$meta |> add_multiple_testing()
   }
   if (length(no_pairs)) {
     errors <- dplyr::bind_rows(errors, tibble(unit = NA_character_,
@@ -601,7 +639,8 @@ studio_stratum_heterogeneity <- function(meta) {
 
 interaction_unit_data <- function(con, rows, p_table, e_table, unit, opts, strata) {
   out <- list(data = list(), errors = tibble())
-  m_table <- tryCatch(nhanespewas::get_expo_pheno_tables(con, p_table, e_table) |> nhanespewas::figure_out_weight(),
+  death <- p_table == MORTALITY_TABLE
+  m_table <- tryCatch(if (death) mortality_unit(con, e_table) else nhanespewas::get_expo_pheno_tables(con, p_table, e_table) |> nhanespewas::figure_out_weight(),
                       error = function(e) NULL)
   if (is.null(m_table)) { out$errors <- tibble(unit = unit, phenotype = rows$pvarname, exposure = rows$evarname, stage = "tables", message = "could not load tables"); return(out) }
   mt <- m_table$merged_tab
@@ -629,8 +668,10 @@ interaction_unit_data <- function(con, rows, p_table, e_table, unit, opts, strat
     covs <- intersect(setdiff(unique(c(all_adj$variables, opts$extra_covariates)), NA), colnames(mt))
     d <- tibble(y = as.numeric(mt[[rw$pvarname]]), x = x, stratum = stratum, unit = unit,
                 psu = mt$SDMVPSU, design_strata = paste(unit, mt$SDMVSTRA), wt = mt$wt)
+    if (death) d$.years <- mt$.years
     for (v in covs) d[[v]] <- as.numeric(mt[[v]])
     d <- d[stats::complete.cases(d) & d$wt > 0 & is.finite(d$x), , drop = FALSE]  # atlas sample: complete on all 9 models' covariates
+    if (death) d <- d[d$.years >= opts$exclude_first_years, , drop = FALSE]
     if (nrow(d)) out$data[[key]] <- d
   }
   out
@@ -639,7 +680,9 @@ interaction_unit_data <- function(con, rows, p_table, e_table, unit, opts, strat
 interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labels, min_variation = 10) {
   k <- length(unique(d$unit))
   d$w <- d$wt / k
-  d$y <- as.numeric(scale(d$y)); d$x <- as.numeric(scale(d$x))
+  death <- ".years" %in% names(d)   # follow-up time: y is 0/1 and the model is a Cox model
+  if (!death) d$y <- as.numeric(scale(d$y))
+  d$x <- as.numeric(scale(d$x))
   d$stratum <- factor(d$stratum, levels = strata_labels)
   d <- d[!is.na(d$stratum), , drop = FALSE]
   if (length(unique(d$stratum)) < 2) return(tibble(error = "only one stratum has data"))
@@ -650,20 +693,26 @@ interaction_fit <- function(d, scenarios, adj_all, extra_covariates, strata_labe
   nonmodal <- tapply(d$x != modal, d$stratum, sum)
   if (any(nonmodal < min_variation)) return(tibble(error = sprintf("not tested: sparse variation (%s people per stratum with a non-modal exposure value; need %d)",
                                                                    paste(sprintf("%s %d", names(nonmodal), nonmodal), collapse = ", "), min_variation), sparse = TRUE))
+  if (death) {
+    options(survey.lonely.psu = "adjust")
+    deaths <- tapply(d$y, d$stratum, sum)
+    if (any(deaths < MIN_EVENTS_CYCLE)) return(tibble(error = sprintf("not tested: sparse deaths (%s; need %d per stratum)", paste(sprintf("%s %d", names(deaths), as.integer(deaths)), collapse = ", "), MIN_EVENTS_CYCLE), sparse = TRUE))
+  }
   des <- survey::svydesign(ids = ~psu, strata = ~design_strata, weights = ~w, nest = TRUE, data = d)
   res <- list()
   for (sc in scenarios) {
     vars <- intersect(setdiff(unique(c(adj_all$variables[adj_all$scenario == sc], extra_covariates)), NA), colnames(d))
     # drop covariates that are constant overall or within every stratum (e.g. sex when stratifying by sex)
     vars <- vars[vapply(vars, function(v) length(unique(d[[v]])) > 1 && !all(tapply(d[[v]], d$stratum, function(z) length(unique(z)) == 1)), logical(1))]
-    rhs <- c("x * stratum", vars, if (k > 1) "factor(unit)")
-    fml <- stats::as.formula(paste("y ~", paste(rhs, collapse = " + ")))
-    fit <- tryCatch(survey::svyglm(fml, design = des), error = function(e) e)
+    rhs <- c("x * stratum", vars, if (k > 1) if (death) "strata(unit)" else "factor(unit)")
+    fml <- stats::as.formula(paste(if (death) "survival::Surv(.years, y) ~" else "y ~", paste(rhs, collapse = " + ")), env = if (death) asNamespace("survival") else environment())
+    fit <- tryCatch(if (death) suppressWarnings(survey::svycoxph(fml, design = des)) else survey::svyglm(fml, design = des), error = function(e) e)
     if (inherits(fit, "error")) { res[[sc]] <- tibble(scenario = sc, error = conditionMessage(fit)); next }
     cf <- stats::coef(fit); V <- stats::vcov(fit)
+    if (death) dimnames(V) <- list(names(cf), names(cf))
     iterm <- grep("^x:stratum", names(cf), value = TRUE)
     if (!length(iterm) || any(is.na(cf[iterm]))) { res[[sc]] <- tibble(scenario = sc, error = "interaction not estimable"); next }
-    df_res <- fit$df.residual
+    df_res <- if (death) survey::degf(des) else fit$df.residual
     if (length(iterm) == 1) {
       est <- cf[[iterm]]; se <- sqrt(V[iterm, iterm]); stat <- est / se
       p <- 2 * stats::pt(abs(stat), df_res, lower.tail = FALSE)
@@ -742,8 +791,21 @@ studio_replication <- function(params, out_dir, source_dir, nhanes_db) {
   disc <- pu |> dplyr::filter(unit %in% unlist(params$discovery))
   repl <- pu |> dplyr::filter(unit %in% unlist(params$replication))
   if (nrow(disc) == 0 || nrow(repl) == 0) stop("discovery or replication units have no estimates")
-  md <- meta_analyze(disc) |> add_multiple_testing()
-  mr <- meta_analyze(repl) |> add_multiple_testing()
+  # Mortality estimates pool cycles in one Cox model, so each half is fitted again from the data.
+  src <- jsonlite::read_json(file.path(source_dir, "params.json"), simplifyVector = FALSE)
+  death <- is_mortality(pu$phenotype)
+  refit <- function(units) {
+    if (!any(death)) return(tibble())
+    opts <- default_opts(src); if (length(params$cores)) opts$cores <- params$cores
+    con_factory <- function() DBI::dbConnect(RSQLite::SQLite(), nhanes_db, flags = RSQLite::SQLITE_RO)
+    con <- con_factory(); on.exit(DBI::dbDisconnect(con))
+    mortality_scan(con_factory, mortality_pairs(con, unique(pu$phenotype[death]), unique(pu$exposure[death]), units, opts$min_n), opts)$meta
+  }
+  if (any(death)) load_nhanespewas()
+  halves <- function(d) dplyr::bind_rows(meta_analyze(d[!is_mortality(d$phenotype), , drop = FALSE]), refit(unique(d$unit))) |> add_multiple_testing()
+  md <- halves(disc)
+  mr <- halves(repl)
+  if (!nrow(md) || !nrow(mr)) stop("no estimates in the discovery or the replication cycles", if (any(death)) sprintf(" (a mortality estimate needs %d deaths in each half)", as.integer(default_opts(src)$min_events)))
   fdr <- if (is.null(params$fdr)) 0.05 else params$fdr
   alpha <- if (is.null(params$replication_alpha)) 0.05 else params$replication_alpha
   keys <- c("phenotype", "exposure", "term", "model_number", "scenario")

@@ -99,6 +99,9 @@ export interface StudyManifest {
   journal: JournalEntry[];
 }
 
+/** Mortality outcomes (r/studio_mortality.R): estimates are log hazard ratios from Cox models. */
+export const isMortality = (variable: string): boolean => /^MORT_[A-Z]+$/.test(variable);
+
 export const nowIso = (): string => new Date().toISOString();
 
 export function slugify(s: string, max = 40): string {
@@ -110,8 +113,12 @@ export function slugify(s: string, max = 40): string {
     .replace(/-+$/g, "") || "step";
 }
 
-export function sha256File(file: string): string {
-  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+/** Identifies the statistics of an engine folder: the engine and, where present, the mortality models. */
+export function engineHash(dir: string): string {
+  const h = createHash("sha256").update(fs.readFileSync(path.join(dir, "studio_engine.R")));
+  const deaths = path.join(dir, "studio_mortality.R");
+  if (fs.existsSync(deaths)) h.update(fs.readFileSync(deaths));
+  return h.digest("hex");
 }
 
 /** Validate an inclusion-criteria expression before it reaches R. */
@@ -216,7 +223,8 @@ export class StudyStore {
       source: "nhanes",
       anchor: { type: opts.anchorType, variable: opts.variable, description: opts.description, ...(opts.profile ? { profile: opts.profile } : {}) },
       population: { label: opts.populationLabel ?? (criteria ? "restricted sample" : "all NHANES participants"), criteria },
-      primary_model: opts.primaryModel ?? 6,
+      // deaths depend strongly on income and education, so mortality studies adjust for them by default
+      primary_model: opts.primaryModel ?? (opts.anchorType === "phenotype" && isMortality(opts.variable) ? 2 : 6),
       steps: [],
       journal: [],
     };
@@ -238,8 +246,13 @@ export class StudyStore {
     return statsVersionFrom(fs.readFileSync(path.join(this.dir(m.id), "engine", "studio_engine.R"), "utf8"), type);
   }
 
+  /** Studies pinned before mortality outcomes existed cannot run them until their engine is upgraded. */
+  hasMortality(m: StudyManifest): boolean {
+    return fs.existsSync(path.join(this.dir(m.id), "engine", "studio_mortality.R")) && fs.readFileSync(path.join(this.dir(m.id), "engine", "studio_engine.R"), "utf8").includes("studio_mortality.R");
+  }
+
   engineSha(m: StudyManifest): string {
-    return sha256File(path.join(this.dir(m.id), "engine", "studio_engine.R"));
+    return engineHash(path.join(this.dir(m.id), "engine"));
   }
 
   addStep(
@@ -313,7 +326,7 @@ export class StudyStore {
     const lines = [
       "# run_all.R: re-run every step of this study, in order, from the raw data.",
       `# Study: ${m.title}`,
-      "# Requires: R with nhanespewas, survey, dplyr, purrr, jsonlite, DBI, RSQLite.",
+      "# Requires: R with nhanespewas, survey, survival, dplyr, tidyr, purrr, jsonlite, DBI, RSQLite.",
       "# Set EXWAS_STUDIO_NHANES_DB (and EXWAS_STUDIO_ATLAS_DB for the atlas seed) before running:",
       "#   EXWAS_STUDIO_NHANES_DB=/path/nhanes_031725.sqlite EXWAS_STUDIO_ATLAS_DB=/path/pe_summary_stats_01_2025.sqlite Rscript run_all.R",
       "",

@@ -64,7 +64,7 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
   <label>Adjustment <select id="model"></select></label>
   <div class="new"><label>Start from another variable
     <span><select id="newKind" aria-label="Kind"><option value="phenotype">Phenotype</option><option value="exposure">Exposure</option></select>
-    <input id="newQ" placeholder="e.g. BMI, cadmium" autocomplete="off"></span></label><div id="found" hidden></div></div>
+    <input id="newQ" placeholder="e.g. BMI, mortality" autocomplete="off"></span></label><div id="found" hidden></div></div>
 </header>
 <main>
 <div>
@@ -105,6 +105,8 @@ const sv = (tag, attrs = {}, text) => { const e = document.createElementNS("http
 const f = (x, d = 2) => (x === null || x === undefined ? "–" : Number(x).toFixed(d));
 const fp = (p) => (p === null || p === undefined ? "–" : p === 0 ? "<1e-300" : p < 0.001 ? p.toExponential(1) : p.toFixed(3));
 const fr2 = (r) => (r === null || r === undefined ? "–" : r < 0.0005 ? "<0.1%" : (100 * r).toFixed(1) + "%");
+const isHR = (p) => p.effect === "log_hr";
+const est = (p) => (isHR(p) ? `HR ${f(Math.exp(p.estimate))}` : f(p.estimate, 3));
 const nameOf = (p) => (p.description || p.target) + (p.term !== "expo" ? ` [${p.term.replace(/^expo/, "")}]` : "");
 const key = (p) => p.target + "|" + p.term;
 const esc = (s) => encodeURIComponent(s);
@@ -125,7 +127,7 @@ async function loadStudy(openStep) {
   S.lead = null;
   S.study = await api("studies/" + esc($("study").value)); watch();
   const steps = S.study.steps;
-  if (!steps.length) { S.data = null; draw(); options($("step"), []); say("This study has no results to plot yet."); return; }
+  if (!steps.length) { S.data = null; draw(); options($("step"), []); say(S.study.running.length ? "The first scan is running. It takes a few minutes and opens here when it finishes." : "This study has no results to plot yet."); return; }
   options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]), openStep);
   await loadStep();
 }
@@ -177,14 +179,15 @@ function draw() {
   $("title").textContent = `${S.study.anchor.description ?? S.study.anchor.variable}: ${d.points.filter((p) => sigOf(p) === "hit").length} of ${d.points.length} associations at FDR < 0.05`;
   $("subtitle").textContent = S.view === "correlation" ? `${d.lead_rule.replace("R-squared", "R²").replace(/^./, (c) => c.toUpperCase())} (${nameOf(leadP)}) is leftmost; every other ${noun} follows by |r| with it.${d.lead_is_top && pts.some((p) => val(p) > val(leadP)) ? " Higher points miss that rule." : ""}`
     : S.view === "category" ? `Grouped by nhanespewas category; groups ordered by the mean R² of their Bonferroni hits${d.groups.some((g) => g.group === "other") ? "; the smallest are pooled as other" : ""}.` : `Effect size against ${d.rank_by === "r2" ? "R²" : "significance"}.`;
+  const hr = pts.length > 0 && pts.every(isHR), someHR = pts.some(isHR);
   const key1 = (c, t, up = true) => { const s = sv("svg", { width: 12, height: 12 }); s.append(sv("path", { d: mark(6, 6, up, 4.5), style: `fill:var(${c})` })); return el("span", {}, s, t); };
-  $("legend").replaceChildren(key1("--hit", "FDR < 0.05"), key1("--nominal", "p < 0.05"), key1("--ns", "not significant"), key1("--ink2", "positive"), key1("--ink2", "negative", false));
+  $("legend").replaceChildren(key1("--hit", "FDR < 0.05"), key1("--nominal", "p < 0.05"), key1("--ns", "not significant"), key1("--ink2", hr ? "higher risk" : "positive"), key1("--ink2", hr ? "lower risk" : "negative", false));
 
   const W = Math.max(640, $("chart").clientWidth), L = 52, R = 16, T = 26, main = 380;
   const strip = S.view === "correlation" ? 118 : 0, foot = S.view === "category" ? 130 : 40, H = T + main + strip + foot;
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": $("title").textContent });
   const n = d.n_variables, xk = S.view === "category" ? "x_category" : "x_correlation";
-  const est = pts.map((p) => p.estimate), xr = S.view === "volcano" ? [Math.min(0, ...est), Math.max(0, ...est)] : [0.5, n + 0.5];
+  const ests = pts.map((p) => p.estimate), xr = S.view === "volcano" ? [Math.min(0, ...ests), Math.max(0, ...ests)] : [0.5, n + 0.5];
   if (S.view === "volcano") { const pad = (xr[1] - xr[0]) * .06; xr[0] -= pad; xr[1] += pad; }
   const X = (v) => L + 6 + (v - xr[0]) / (xr[1] - xr[0]) * (W - L - R - 12);
   const xv = (p) => (S.view === "volcano" ? p.estimate : p[xk]);
@@ -223,8 +226,8 @@ function draw() {
   }
   if (S.view === "volcano") {
     line(X(0), T, X(0), T + main, "--axis");
-    for (const t of ticks(xr[0], xr[1], 8)) text(X(t), T + main + 16, String(+t.toFixed(4)), { "text-anchor": "middle" });
-    text((L + W) / 2, T + main + 34, "Association (SD of phenotype per SD of exposure)", { "text-anchor": "middle" });
+    for (const t of ticks(xr[0], xr[1], 8)) text(X(t), T + main + 16, hr ? f(Math.exp(t)) : String(+t.toFixed(4)), { "text-anchor": "middle" });
+    text((L + W) / 2, T + main + 34, hr ? "Hazard ratio per SD of exposure (log scale)" : someHR ? "Association per SD of exposure (SD of phenotype; log hazard ratio for deaths)" : "Association (SD of phenotype per SD of exposure)", { "text-anchor": "middle" });
   } else if (S.view === "category") {
     // move labels apart, keeping order and staying inside the plot
     const lx = d.groups.map((g) => (X(g.from) + X(g.to)) / 2), gap = Math.min(13, (W - L - R) / Math.max(1, lx.length - 1));
@@ -247,14 +250,14 @@ function draw() {
   const near = (ev) => { const b = svg.getBoundingClientRect(), k = W / b.width, mx = (ev.clientX - b.left) * k, my = (ev.clientY - b.top) * k; let best = null, bd = 18 ** 2;
     for (const o of pos) { const dd = (o.x - mx) ** 2 + (o.y - my) ** 2; if (dd < bd) { bd = dd; best = o; } } return best && { ...best, k }; };
   svg.addEventListener("pointermove", (ev) => { const o = near(ev), tip = $("tip"); svg.style.cursor = o ? "pointer" : ""; if (!o) { tip.style.display = "none"; return; }
-    const p = o.p; tip.replaceChildren(el("b", {}, nameOf(p)), el("br"), `${p.target} · ${p.group}`, el("br"), `β ${f(p.estimate, 3)}, p ${fp(p.p)}, R² ${fr2(p.r2)}`, el("br"), p.target === d.lead ? "the lead" : p.r === null ? `r with ${d.lead} unknown` : `r with ${d.lead} ${f(p.r)}`);
+    const p = o.p; tip.replaceChildren(el("b", {}, nameOf(p)), el("br"), `${p.target} · ${p.group}`, el("br"), `${isHR(p) ? est(p) : "β " + est(p)}, p ${fp(p.p)}, R² ${fr2(p.r2)}`, el("br"), p.target === d.lead ? "the lead" : p.r === null ? `r with ${d.lead} unknown` : `r with ${d.lead} ${f(p.r)}`);
     tip.style.display = "block"; const px = o.x / o.k, py = o.y / o.k; tip.style.left = (px + tip.offsetWidth + 14 > $("chart").clientWidth ? px - tip.offsetWidth - 12 : px + 12) + "px"; tip.style.top = Math.max(0, py - 20) + "px"; });
   svg.addEventListener("pointerleave", () => ($("tip").style.display = "none"));
   svg.addEventListener("click", (ev) => { const o = near(ev); if (o) select(o.p); });
   $("chart").append(svg);
 
   const sorted = d.points.filter(match).sort((a, b) => (val(b) ?? -1) - (val(a) ?? -1));
-  $("rows").replaceChildren(...sorted.map((p) => el("tr", { ...(S.sel === key(p) ? { class: "on" } : {}), onclick: () => select(p) }, el("td", {}, nameOf(p) + " ", el("code", {}, p.target)), ...[f(p.estimate, 3), fp(p.p), fr2(p.r2), p.target === d.lead ? "lead" : f(p.r)].map((t) => el("td", {}, t)))));
+  $("rows").replaceChildren(...sorted.map((p) => el("tr", { ...(S.sel === key(p) ? { class: "on" } : {}), onclick: () => select(p) }, el("td", {}, nameOf(p) + " ", el("code", {}, p.target)), ...[est(p), fp(p.p), fr2(p.r2), p.target === d.lead ? "lead" : f(p.r)].map((t) => el("td", {}, t)))));
   detail();
 }
 function select(p) { S.sel = key(p); $("tip").style.display = "none"; draw(); }
@@ -264,7 +267,7 @@ function detail() {
   const row = (a, b) => el("tr", { style: "cursor:default" }, el("td", {}, a), el("td", {}, b));
   $("detail").replaceChildren(
     el("p", { class: "sub" }, `${nameOf(p)} (${p.target})`),
-    el("table", {}, el("tbody", {}, row("Category", p.group), row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
+    el("table", {}, el("tbody", {}, row("Category", p.group), isHR(p) ? row("Hazard ratio (95% CI)", `${f(Math.exp(p.estimate))} (${f(Math.exp(p.estimate - 1.96 * p.std_error))} to ${f(Math.exp(p.estimate + 1.96 * p.std_error))})`) : row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), ...(isHR(p) ? [row("Deaths", p.n_events?.toLocaleString() ?? "–")] : []), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
       row(`Spearman r with ${d.lead}`, p.target === d.lead ? "this is the lead" : p.r === null ? "too few shared people" : `${f(p.r)} (${p.n_pairs.toLocaleString()} people)`))),
     ...(p.target === d.lead ? [] : [el("p", {}, el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost"))]));
 }

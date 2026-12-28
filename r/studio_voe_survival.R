@@ -40,7 +40,7 @@ suppressPackageStartupMessages({
   library(survey)
 })
 
-VOE_VERSION <- "0.1.0"
+VOE_VERSION <- "0.1.1"
 
 VOE_SERIES_YEARS <- c(A = 1999, B = 2001, C = 2003, D = 2005, E = 2007, F = 2009,
                       G = 2011, H = 2013, I = 2015, J = 2017)
@@ -91,15 +91,28 @@ VOE_BLOCKS <- list(
 )
 
 # Table for `var` in cycle `series`: never P_* (pre-pandemic files carry other
-# SEQNs), prefer the cycle's own suffix, then the largest.
+# SEQNs); among the cycle's own files, the one with the most measured values
+# (URXUCR sits in every urine file; the largest is the one we want). If
+# variable_names_epcf has no row (e.g. MCQ160B-F in 2011-2018), scan the
+# cycle's own tables for the column.
 voe_table_for <- function(con, var, series) {
   year <- VOE_SERIES_YEARS[[series]]
+  all_tabs <- DBI::dbListTables(con)
   cands <- DBI::dbGetQuery(con, "SELECT DISTINCT \"Data.File.Name\" AS t FROM variable_names_epcf WHERE \"Variable.Name\" = ? AND \"Begin.Year\" = ?",
                            params = list(var, year))$t
-  cands <- cands[!grepl("^P_", cands) & cands %in% DBI::dbListTables(con)]
+  cands <- cands[!grepl("^P_", cands) & cands %in% all_tabs]
+  own_re <- if (series == "A") "^[A-Z0-9]+$" else paste0("_", series, "$")
+  if (!length(cands)) {
+    own_tabs <- all_tabs[grepl(own_re, all_tabs) & !grepl("^P_", all_tabs)]
+    cands <- own_tabs[vapply(own_tabs, function(t) var %in% DBI::dbListFields(con, t), logical(1))]
+  }
   if (!length(cands)) return(NA_character_)
-  own <- if (series == "A") !grepl("_[A-Z]$", cands) else grepl(paste0("_", series, "$"), cands)
-  cands <- c(cands[own], cands[!own])
+  own <- grepl(own_re, cands)
+  if (any(own)) cands <- cands[own]
+  if (length(cands) > 1) {
+    n <- vapply(cands, function(t) DBI::dbGetQuery(con, sprintf("SELECT COUNT(\"%s\") AS n FROM \"%s\"", var, t))$n, numeric(1))
+    cands <- cands[order(-n)]
+  }
   cands[1]
 }
 
