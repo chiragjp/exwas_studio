@@ -53,3 +53,10 @@ CFDAST,EAO-0105,same,animal fluency -> cognitive function
 CFDAST,EAO-0108,related,cognitive impairment or decline
 CFDCSR,EAO-0105,same,delayed recall -> cognitive function
 CFDCSR,EAO-0108,related,cognitive impairment or decline
+LBXTSH1,EAO-0467,same,thyroid-stimulating hormone (phenotype carries a CHEBI curie so no curie path reaches it)
+LBXTSH1,EAO-0858,same,thyroid-stimulating hormone
+LBXTSH1,EAO-0852,related,thyroid cancer incidence or mortality
+BPXDI1,EAO-0147,same,diastolic blood pressure
+BPXDI1,EAO-0457,related,systolic blood pressure (where most of the chemical literature sits)
+BPQ020,EAO-0238,same,told by a doctor they had hypertension -> Hypertension
+LBXCRP,EAO-0134,same,CRP / hs-CRP (its literature is ambient air only: expect no studies of any biomarker pair)
