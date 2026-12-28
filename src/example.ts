@@ -9,7 +9,7 @@ import path from "path";
 import { chooseModel, loadMeta, targetOf } from "./results.js";
 import { MODEL_DESCRIPTIONS } from "./paper.js";
 import { runR } from "./studio.js";
-import { slugify, type Step, type StudyManifest, type StudyStore } from "./study.js";
+import { isMortality, slugify, type Step, type StudyManifest, type StudyStore } from "./study.js";
 
 export const EXAMPLE_STEPS = ["atlas_seed", "scan", "stratified", "sensitivity", "dose_response", "vibration"];
 
@@ -45,6 +45,22 @@ source(file.path(here, "engine", "studio_engine.R"))
 options(exwas_studio.engine_dir = file.path(here, "engine"))
 
 params <- jsonlite::read_json(file.path(here, "params.json"), simplifyVector = FALSE)
+pair <- list(pvarname = if (params$anchor_type == "phenotype") params$anchor else params$targets[[1]],
+             evarname = if (params$anchor_type == "phenotype") params$targets[[1]] else params$anchor)
+sizes <- utils::read.csv(sample_size_file(), stringsAsFactors = FALSE)
+if (!grepl("^MORT_", pair$pvarname) && !any(sizes$pvarname == pair$pvarname & sizes$evarname == pair$evarname)) {
+  # The step was run with another list of pairs: use the tables that it recorded.
+  used <- jsonlite::read_json(file.path(here, "tables.json"), simplifyVector = TRUE)
+  if (!length(used)) stop("this pair is not in the sample-size file and the step did not record its tables")
+  con <- DBI::dbConnect(RSQLite::SQLite(), db, flags = RSQLite::SQLITE_RO)
+  has <- function(tab, v) vapply(tab, function(t) DBI::dbExistsTable(con, t) && v %in% DBI::dbListFields(con, t), logical(1))
+  used <- used[has(used$p_table, pair$pvarname) & has(used$e_table, pair$evarname), ]
+  DBI::dbDisconnect(con)
+  f <- tempfile(fileext = ".csv")
+  # n only has to pass the size limit again, which these tables did, and rank tables of one cycle
+  utils::write.csv(data.frame(pair, n = used$n_merged + 1e6, e_table_name = used$e_table, p_table_name = used$p_table), f, row.names = FALSE)
+  Sys.setenv(EXWAS_STUDIO_SAMPLE_SIZE_FILE = f)
+}
 out <- file.path(here, "output")
 dir.create(out, showWarnings = FALSE)
 studio_scan(params, out, db)
@@ -93,7 +109,16 @@ export async function makeExample(store: StudyStore, m: StudyManifest, step: Ste
   fs.rmSync(folder, { recursive: true, force: true });
   fs.mkdirSync(folder, { recursive: true });
   fs.cpSync(path.join(store.dir(m.id), "engine"), path.join(folder, "engine"), { recursive: true });
-  if (store.cfg.sampleSizeFile) fs.copyFileSync(store.cfg.sampleSizeFile, path.join(folder, "sample_size.csv"));
+  // the pair's rows of the sample-size file (deaths are not in it, so then the exposure's rows)
+  const inFile = [m.anchor.variable, variable].filter((v) => !isMortality(v)).map((v) => new RegExp(`(^|[",])${v}([",]|$)`));
+  if (store.cfg.sampleSizeFile) {
+    const [head, ...lines] = fs.readFileSync(store.cfg.sampleSizeFile, "utf8").split(/\r?\n/);
+    const own = lines.filter((l) => inFile.every((x) => x.test(l)));
+    if (own.length) fs.writeFileSync(path.join(folder, "sample_size.csv"), [head, ...own].join("\n") + "\n");
+  }
+  const units = new Set((store.readOutput<any[]>(m, step, "per_unit") ?? []).filter((r) => targetOf(m, r) === variable).map((r) => r.unit));
+  const tables = (store.readOutput<any[]>(m, step, "samples") ?? []).filter((r) => units.has(r.unit)).map((r) => ({ unit: r.unit, p_table: r.p_table, e_table: r.e_table, n_merged: r.n_merged }));
+  fs.writeFileSync(path.join(folder, "tables.json"), JSON.stringify([...new Map(tables.map((t) => [`${t.unit} ${t.p_table} ${t.e_table}`, t])).values()], null, 2));
   fs.writeFileSync(path.join(folder, "params.json"), JSON.stringify(params, null, 2));
   fs.writeFileSync(path.join(folder, "expected.json"), JSON.stringify(mine.map((r) => ({ term: r.term, ...(r.stratum ? { stratum: r.stratum } : {}), estimate: r.estimate, std_error: r.std_error, p_value: r.p_value, cycles: r.k ?? null })), null, 2));
   fs.writeFileSync(path.join(folder, "example.R"), SCRIPT);

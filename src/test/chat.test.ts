@@ -91,7 +91,7 @@ test("chat runs the studio's tools in the open study", { skip: !hasR && "Rscript
     const fourth = await ask([
       ["make_example", { step_id: "s02", variable: "LBXBCD" }],
       ["paper_write", { section: "results", markdown: "In women, {{s02.n_tests}} test(s) [citation needed: x]" }],
-      ["paper_write", { section: "results", markdown: "Second version" }],
+      ["paper_write", { section: "results", markdown: "Second version {{s02.top1.n}} {{s02.top1.stratum}}" }],
     ], { study }, true);
     assert.ok(doneOf(fourth, "make_example").ok, doneOf(fourth, "make_example").error);
     const ex = (await (await fetch(`${base}/api/studies/${study}/s02/example?variable=LBXBCD&model=6`, { method: "POST" })).json()) as any;
@@ -109,13 +109,23 @@ test("chat runs the studio's tools in the open study", { skip: !hasR && "Rscript
     const exp = path.join(tmp, ex.name, "expected.json");
     fs.writeFileSync(exp, fs.readFileSync(exp, "utf8").replace(/"estimate": -?[\d.e-]+/, '"estimate": 9'));
     assert.match((await run("Rscript", [path.join(tmp, ex.name, "example.R")], { env: { ...process.env, EXWAS_STUDIO_NHANES_DB: cfg.nhanesDb! } })).stdout, /NOT reproduced/);
+    // a step run with another list of pairs (as for the cognition study) uses the tables it recorded
+    const sizes = cfg.sampleSizeFile!, keep = fs.readFileSync(sizes, "utf8");
+    fs.writeFileSync(sizes, keep.split("\n").filter((l) => !l.includes("LBXGLU")).join("\n"));
+    const other = (await (await fetch(`${base}/api/studies/${study}/s02/example?variable=LBXBCD&model=6`, { method: "POST" })).json()) as any;
+    fs.writeFileSync(sizes, keep);
+    assert.equal(other.reproduced, true, JSON.stringify(other));
     assert.equal((await fetch(`${base}/api/studies/${study}/s02/example?variable=../x&model=6`, { method: "POST" })).status, 400);
     assert.equal((await fetch(`${base}/api/studies/${study}/examples/..%2Fstudy.tar.gz`)).status, 404);
 
     // the draft is readable on the page, and a rewrite keeps the earlier text
     const paper = (await (await fetch(`${base}/api/studies/${study}/paper`)).json()) as any;
     assert.deepEqual(paper.written, ["results"]);
+    assert.deepEqual(paper.unresolved, []);
     assert.match(paper.text, /Second version/);
+    // one re-estimated exposure is not the size of the scan
+    assert.match(paper.text, /across 4 exposures/);
+    assert.match(paper.text, /1 exposure selected from it was estimated again/);
     assert.ok(paper.gaps.length > 0);
     const kept = fs.readdirSync(path.join(cfg.studiesDir, study, "paper", "history"));
     assert.equal(kept.length, 1);

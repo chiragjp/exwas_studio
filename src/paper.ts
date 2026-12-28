@@ -78,6 +78,10 @@ export function bindings(store: StudyStore, m: StudyManifest): Bindings {
       b.set(`${t}.ci_high`, h.ci_high);
       b.set(`${t}.p`, h.p_value);
       b.set(`${t}.q`, h.p_fdr);
+      b.set(`${t}.i2`, h.i_squared);
+      b.set(`${t}.k`, h.k);
+      b.set(`${t}.n`, h.n_total);
+      b.set(`${t}.stratum`, h.stratum ?? "all participants");
       if (h.hazard_ratio !== undefined) {
         b.set(`${t}.hr`, h.hazard_ratio);
         b.set(`${t}.hr_low`, h.hr_low!);
@@ -158,13 +162,19 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
   const anchorName = m.anchor.description ? `${deathAnchor ? m.anchor.description.replace(/^D/, "d") : m.anchor.description} (${m.anchor.variable})` : m.anchor.variable;
   const scans = m.steps.filter((s) => done(store, s) && s.type !== "atlas_seed" && s.type !== "replication");
   const allUnits = new Set<string>();
-  let nTargets = 0;
+  const count = (s: Step) => new Set(loadMeta(store, m, s).map((r) => targetOf(m, r))).size;
+  const things = (n: number) => `${n} ${isEx ? "exposure" : "phenotype"}${n === 1 ? "" : "s"}`;
+  // How many variables were scanned: from a scan of all of them, else from the atlas. A step limited
+  // to chosen variables is a follow-up, and its count must not pass for the size of the scan.
+  const whole = scans.filter((s) => s.type === "scan" && !isRestricted(s));
+  const atlas = m.steps.find((s) => s.type === "atlas_seed" && done(store, s));
+  const nTargets = whole.length ? Math.max(...whole.map(count)) : atlas ? count(atlas) : 0;
+  const reEstimated = whole.length ? 0 : new Set(scans.filter((s) => ["scan", "sensitivity", "stratified", "dose_response", "vibration"].includes(s.type)).flatMap((s) => loadMeta(store, m, s).map((r) => targetOf(m, r)))).size;
   let anyDeaths = deathAnchor;
   for (const s of scans) {
     const rows = loadMeta(store, m, s);
     unitsOf(rows).forEach((u) => allUnits.add(u));
     anyDeaths ||= rows.some((r) => r.effect === "log_hr");
-    nTargets = Math.max(nTargets, new Set(rows.map((r) => targetOf(m, r))).size);
   }
   const cycles = [...allUnits].sort().map((u) => SERIES_LABEL[u] ?? u);
 
@@ -192,13 +202,14 @@ export function generateMethods(store: StudyStore, m: StudyManifest): string {
     "Hazard ratios are per standard deviation of the exposure, or relative to the lowest level for categorical exposures. For a specific cause of death, participants who died of another cause were censored at death. Heterogeneity between cycles (I²) was computed from cycle-specific Cox models in cycles with at least 20 deaths.";
   if (deathAnchor) {
     P.push(
-      `We conducted an exposome-wide association study (ExWAS) of ${anchorName}${nTargets ? ` across ${nTargets} exposures` : ""}, ${cox} ` +
+      `We conducted an exposome-wide association study (ExWAS) of ${anchorName}${nTargets ? ` across ${things(nTargets)}` : ""}, ${cox} ` +
         `Continuous exposures were log10-transformed (zeros replaced by the square root of the minimum positive value) and standardised; ordinal exposures were standardised without transformation. ` +
         `The primary model adjusted for ${primary}. Urinary exposures were additionally adjusted for urinary creatinine and dietary exposures for total energy intake. ` +
         "We controlled the false discovery rate within each scan with the Benjamini–Hochberg procedure (q < 0.05) and also report Bonferroni-corrected significance.",
     );
   } else P.push(
-    `We conducted an ${isEx ? `exposome-wide association study (ExWAS) of ${anchorName}` : `phenome-wide association study (PheWAS) of ${anchorName}`}${nTargets ? ` across ${nTargets} ${isEx ? "exposures" : "phenotypes"}` : ""}. ` +
+    `We conducted an ${isEx ? `exposome-wide association study (ExWAS) of ${anchorName}` : `phenome-wide association study (PheWAS) of ${anchorName}`}${nTargets ? ` across ${things(nTargets)}` : ""}. ` +
+      (reEstimated && atlas ? `The estimates of the whole scan are those of the published atlas; ${things(reEstimated)} selected from it ${reEstimated === 1 ? "was" : "were"} estimated again from individual-level data. ` : "") +
       `Each ${isEx ? "exposure" : "phenotype"} was associated with the ${isEx ? "phenotype" : "exposure"} separately in each survey cycle using survey-weighted linear regression (R package survey; svyglm) accounting for primary sampling units, strata and the appropriate examination, subsample or dietary weight. ` +
       `Phenotypes were standardised to unit standard deviation. Continuous exposures were log10-transformed (zeros replaced by the square root of the minimum positive value) and standardised; ordinal exposures were standardised without transformation; categorical exposures were modelled as indicator variables relative to the lowest level. ` +
       `The primary model adjusted for ${primary}. Urinary exposures were additionally adjusted for urinary creatinine and dietary exposures for total energy intake, following the atlas.`,

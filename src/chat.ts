@@ -49,7 +49,7 @@ When the user asks for a paper, a draft or a section:
 3. The discussion states the limits: cross-sectional data (deaths excepted), confounding, single measurements, heterogeneity, multiple testing.
 4. References: you cannot search the literature here. Cite only papers that an evidence step returned. Everywhere else write [citation needed: what the source must show]. Never write a reference from memory.
 5. If a section already exists, change only what was asked; the earlier text is kept in paper/history.
-6. Call paper_render, fix unresolved tokens, and end by telling the user what still needs them: citations, remaining rigor gaps, and claims that rest on judgement. It is a draft for the author to check, not a finished paper.`;
+6. Wait for scans that are still running, so the draft uses them. Then call paper_render. If unresolved_tokens is not empty, correct those sections and render again until it is. Take the number of open citations from citations_needed of the last render, never from memory. End by telling the user what still needs them: citations, remaining rigor gaps, and claims that rest on judgement. It is a draft for the author to check, not a finished paper.`;
 
 export interface PageState {
   study?: string;

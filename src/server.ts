@@ -505,7 +505,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         studio.store.save(m);
       }
       const r = renderManuscript(studio.store, m);
-      const out: Record<string, unknown> = { manuscript: r.file, sections: r.sections, unresolved_tokens: r.unresolved, rigor_gaps: r.rigor.filter((x) => !x.ok) };
+      const out: Record<string, unknown> = { manuscript: r.file, sections: r.sections, unresolved_tokens: r.unresolved, citations_needed: (r.text.match(/\[citation needed/g) ?? []).length, rigor_gaps: r.rigor.filter((x) => !x.ok) };
       if (list_tokens) {
         const b = bindings(studio.store, m);
         out.tokens = [...b.keys()].filter((k) => !prefix || k.startsWith(prefix)).filter((k) => prefix || !k.includes(".hit.")).slice(0, 300);
