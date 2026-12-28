@@ -8,7 +8,7 @@
 - **Populations.** Restrict a study with inclusion criteria, e.g. pregnant participants (`RIDEXPRG == 1`) or adults with diabetes (`DIQ010 == 1 & RIDAGEYR >= 20`). Criteria variables are pulled from their own NHANES tables and linked by `SEQN`.
 - **The atlas method, recomputed.** Each pair is estimated within each survey cycle with nhanespewas (`pe_by_table_flex_adjust`, survey-weighted, phenotype in SD units, log10 + SD-scaled exposures), then combined with UWLS meta-analysis and BH-FDR. This mirrors `pipeline/pe_by_tables_adj.R` and `pipeline/pe_meta_uwls_adj.R`, so a recomputed scan in all participants should reproduce the published atlas. Use `compare_steps s01 s02` to check.
 - **Three ways in.** Phenotype-first (ExWAS), exposure-first (PheWAS), or **people like me**: `profile_ranges` takes a demographic profile (age, sex, optionally ethnicity and income-to-poverty ratio, plus criteria such as pregnancy) and returns survey-weighted 5th–95th percentiles of every exposure for that profile (quantile regression of the log10 exposure, most recent cycles per exposure), how the profile's median compares with everyone's, and the phenotypes each exposure is associated with in the atlas. These are population ranges, not a person's own levels or risk.
-- **A small set of analyses**, each a logged step with a rationale and a *pre-specified / exploratory* label: `scan`, `replication` (discovery vs replication cycles), `stratified` (with between-stratum heterogeneity), `sensitivity` (extra covariates / narrower criteria), `dose_response` (quantiles), `vibration` (all 9 adjustment models), and `evidence`: triangulate hits against the literature layer of the [Exposome Evidence Atlas](https://evidence.exposomeatlas.com) (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for external support).
+- **A small set of analyses**, each a logged step with a rationale and a *pre-specified / exploratory* label: `scan`, `replication` (discovery vs replication cycles), `stratified` (with between-stratum heterogeneity), `sensitivity` (extra covariates / narrower criteria), `dose_response` (quantiles), `vibration` (all 9 adjustment models), and `evidence`: triangulate hits against the literature layer of the [Exposome Evidence Atlas](https://evidence.exposomeatlas.com) (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for external support) and against [CTD](https://ctdbase.org) (curated chemical-disease links, interacting genes, enriched pathways).
 - **Reproducible by construction.** Each step folder holds `params.json`, the exact `analysis.R` that produced `output/`, and the R log; the study pins its own copy of the engine; `run_all.R` re-runs everything from raw data.
 - **Auto-refresh.** Every run records a fingerprint of the data it read. When a new NHANES or atlas build appears, `exwas-studio refresh --all` re-runs stale steps in order, keeps the old outputs in `history/`, writes what changed to `CHANGES.md`, and re-renders the manuscript.
 - **A living manuscript.** Methods are generated from the manifest and run records. Prose uses tokens (`{{s02.n_fdr}}`, `{{s02.hit.LBXBCD.estimate|3}}`, `{{s03.replication_rate|pct}}`) instead of typed numbers, so the paper updates when the data does. A rigor checklist (whole-scan context, FDR, all cycles, replication, robustness, pre-registration labels) is appended to every render: the built-in answer to the formulaic single-factor NHANES papers described by [Suchak et al., PLoS Biol 2025](https://doi.org/10.1371/journal.pbio.3003152).
@@ -32,6 +32,23 @@ A cause is listed when the data has at least 50 deaths from it. What differs fro
 - **Few deaths.** An exposure needs 50 deaths in its sample (`min_events`); a level of a categorical exposure needs 5, and so does the group whose value differs from their cycle's most common one (often the detection limit). The standard error is the larger of the design-based and the model-based one, because the design-based one is too small for rarely detected chemicals.
 - **Start of the study.** `s01` is a new scan (about 3 minutes on a laptop), not a stored result: the atlas has no deaths, and the `mortality_exwas*` tables that exposomeql stores were made without the checks above and hold false hits from chemicals that almost nobody has at detectable levels.
 - **PheWAS.** A scan that starts from an exposure includes the deaths too (`mortality: false` leaves them out). Studies made before this need `study_upgrade_engine` first.
+
+## CTD: what is known about the chemical
+
+An `evidence` step also looks each hit up in the [Comparative Toxicogenomics Database](https://ctdbase.org), as filtered to the NHANES chemicals and written to parquet by exposomeql (`npx tsx scripts/ctd-etl.ts`, into `<data dir>/ctd/parquet`; `EXWAS_STUDIO_CTD_DIR` overrides). `ctd: false` turns it off.
+
+For every hit it reports whether CTD curators have linked that chemical to that disease (`marker/mechanism` or `therapeutic`), the diseases they inferred from shared genes with the inference score, the human genes the chemical interacts with most often, and the pathways those genes enrich.
+
+**CTD is not evidence for the association.** It is laboratory and literature knowledge about a chemical, with no direction, no effect size and no population, so it speaks to biological plausibility and to a mechanism worth naming, never to whether an association replicates. The tools and the agent are told so, and the paper layer never counts it as support.
+
+Two mappings make the lookup, both plain CSVs beside the engine so they can be extended:
+
+| File | Maps |
+|---|---|
+| `r/ctd_chemical_map.csv` | NHANES exposure code → MeSH chemical id (747 rows, generated from exposomeql's `src/variables/ctd-chemical-map.ts`) |
+| `r/ctd_phenotype_map.csv` | NHANES phenotype code (deaths included: `MORT_CANCER`, `MORT_HEART`, …) → CTD disease-name patterns |
+
+A hit whose exposure is in neither map is reported as "not looked up", never as "no link", so a gap in the mapping cannot read as absence of evidence. The matched CTD disease names are in the output, so a wrong pattern is visible.
 
 ## Mortality vibration of effects (specification curves)
 
@@ -161,6 +178,7 @@ Claude Desktop / Claude Code:
 | `EXWAS_STUDIO_NHANES_DB` / `EXWAS_STUDIO_ATLAS_DB` | newest in data dir | Pin specific files |
 | `EXWAS_STUDIO_SAMPLE_SIZE_FILE` | newest in data dir, else the copy in nhanespewas | Eligible (phenotype, exposure, cycle) pairs with n |
 | `EXWAS_STUDIO_HOME` | `~/exwas-studies` | Where studies live |
+| `EXWAS_STUDIO_CTD_DIR` | `<data dir>/ctd/parquet` | CTD parquet files for the evidence step |
 | `EXWAS_STUDIO_CORES` | min(4, cores−1) | Parallel workers per scan (fork) |
 | `NHANESPEWAS_PATH` | installed package | Use a local nhanespewas checkout (`devtools::load_all`) |
 | `RSCRIPT_PATH` | `Rscript` | |

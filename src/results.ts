@@ -281,6 +281,28 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
         target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
         related_phenotypes: r.related_phenotypes, papers: r.n_related_papers, external_papers: r.n_related_external_papers,
       })),
+      ...(() => {
+        const ctd = store.readOutput<Record<string, any>[]>(m, step, "ctd") ?? [];
+        if (!ctd.length) return {};
+        const by = (f: (r: Record<string, any>) => boolean) => ctd.filter(f).length;
+        return {
+          ctd: {
+            note: "CTD (ctdbase.org) is laboratory and literature knowledge about a chemical: which genes it interacts with, which diseases it is linked to, which pathways those genes enrich. It has no direction, no effect size and no population, so it can make an association biologically plausible but can never support, replicate or contradict it. A curated link means CTD curators read a paper linking the chemical to the disease (marker/mechanism, or therapeutic use); an inferred link only means they share interacting genes.",
+            n_curated: by((r) => r.ctd_link === "curated chemical-disease link"),
+            n_inferred_only: by((r) => r.ctd_link === "inferred link only (shared genes)"),
+            n_no_link: by((r) => r.ctd_link === "no CTD link for this disease"),
+            n_cannot_answer: by((r) => r.ctd_can_answer === false),
+            links: ctd.filter((r) => r.ctd_can_answer !== false).slice(0, topN).map((r) => ({
+              target: m.anchor.type === "phenotype" ? r.ex_code : r.ph_code,
+              ctd_chemical: r.ctd_name, mesh_match: r.mesh_match, link: r.ctd_link,
+              curated_diseases: r.curated_diseases || undefined, evidence_type: r.curated_evidence || undefined,
+              inferred_diseases: r.inferred_diseases || undefined, max_inference_score: r.max_inference_score ?? undefined,
+              genes: r.n_genes || undefined, top_genes: r.top_genes || undefined, top_pathways: r.top_pathways || undefined,
+            })),
+            not_looked_up: ctd.filter((r) => r.ctd_can_answer === false).slice(0, topN).map((r) => ({ exposure: r.ex_code, phenotype: r.ph_code, reason: r.ctd_link })),
+          },
+        };
+      })(),
       evidence: ev.filter((r) => Number(r.n_records) > 0).slice(0, topN).map((r) => ({
         target: m.anchor.type === "phenotype" ? r.exposure : r.phenotype,
         description: m.anchor.type === "phenotype" ? r.exposure_desc : r.phenotype_desc,

@@ -18,6 +18,8 @@ export interface StudioConfig {
   atlasDb: string | null;
   sampleSizeFile: string | null;
   evidenceDir: string | null;
+  /** CTD parquet directory (exposomeql's data/ctd/parquet). */
+  ctdDir: string | null;
   rscript: string;
   nhanespewasPath: string | null;
   engineDir: string;
@@ -61,9 +63,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StudioConfig {
   const sampleSizeFile = env.EXWAS_STUDIO_SAMPLE_SIZE_FILE ?? newestMatching(dataDir, /^sample_size_pe.*\.csv$/);
   const evCandidates = [env.EXWAS_STUDIO_EVIDENCE_DIR, dataDir ? path.join(dataDir, "exposomeatlas", "parquet") : undefined];
   const evidenceDir = evCandidates.find((d) => d && fs.existsSync(path.join(d, "atlas_associations.parquet"))) ?? null;
+  const ctdCandidates = [env.EXWAS_STUDIO_CTD_DIR, dataDir ? path.join(dataDir, "ctd", "parquet") : undefined, nhanesDb ? path.join(path.dirname(nhanesDb), "ctd", "parquet") : undefined];
+  const ctdDir = ctdCandidates.find((d) => d && fs.existsSync(path.join(d, "ctd_chem_disease.parquet"))) ?? null;
   return {
     studiesDir,
     evidenceDir,
+    ctdDir,
     dataDir,
     nhanesDb,
     atlasDb,
@@ -83,6 +88,7 @@ export function rEnv(cfg: StudioConfig): NodeJS.ProcessEnv {
   if (cfg.atlasDb) env.EXWAS_STUDIO_ATLAS_DB = cfg.atlasDb;
   if (cfg.sampleSizeFile) env.EXWAS_STUDIO_SAMPLE_SIZE_FILE = cfg.sampleSizeFile;
   if (cfg.evidenceDir) env.EXWAS_STUDIO_EVIDENCE_DIR = cfg.evidenceDir;
+  if (cfg.ctdDir) env.EXWAS_STUDIO_CTD_DIR = cfg.ctdDir;
   if (cfg.nhanespewasPath) env.NHANESPEWAS_PATH = cfg.nhanespewasPath;
   return env;
 }
