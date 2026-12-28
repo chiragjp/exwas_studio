@@ -1,3 +1,56 @@
 nhanes_code,entity_id,relation,note
 LBXCOT,EAX-0166,same,cotinine (no ATX- id in the export)
 LBXBPB,EAX-0388,same,blood lead -> lead (CHEBI:25016)
+MORT_ALL,EAO-0021,same,death from any cause -> All-cause mortality
+MORT_CANCER,EAO-0719,same,death from cancer -> all-cause cancer mortality
+MORT_CANCER,EAO-0310,related,lung cancer mortality is one cause only
+MORT_ALZHEIMER,EAO-0027,related,Alzheimer's disease (not death from it)
+MORT_ALZHEIMER,EAO-0880,related,Alzheimer's disease and related dementias
+MORT_ALZHEIMER,EAO-0020,related,all-cause dementia
+MORT_HEART,EAO-0902,related,coronary heart disease (not death from it)
+MORT_HEART,EAO-0903,related,coronary heart disease risk
+MORT_CVD,EAO-0045,related,incident atherosclerotic cardiovascular disease
+MORT_CVD,EAO-0902,related,coronary heart disease
+MORT_STROKE,EAO-0450,related,stroke (not death from it)
+MORT_DIABETES,EAO-0482,related,type 2 diabetes (not death from it)
+MORT_RESP,EAO-0111,related,COPD (not death from it)
+MORT_KIDNEY,EAO-0098,related,chronic kidney disease (not death from it)
+MORT_FLU,EAO-0268,related,influenza infection (not death from influenza or pneumonia)
+LBXGLU,EAO-0482,related,type 2 diabetes
+LBXGLU,EAO-0274,related,insulin resistance
+LBXGLU,EAO-0943,related,incident diabetes
+LBXGH,EAO-0482,related,type 2 diabetes
+LBXGH,EAO-0274,related,insulin resistance
+LBXIN,EAO-0274,related,insulin resistance
+DIQ010,EAO-0482,same,diagnosed diabetes -> type 2 diabetes mellitus
+DIQ010,EAO-0943,related,incident diabetes
+BMXBMI,EAO-0889,same,body mass index
+BMXBMI,EAO-0013,same,adiposity / BMI
+BMXBMI,EAO-0891,same,BMI measured at about 17.6 years
+BMXBMI,EAO-0892,same,BMI measured at about 23 years
+BMXBMI,EAO-0739,related,obesity as a diagnosis
+BMXBMI,EAO-0379,related,overweight or obesity
+BMXWAIST,EAO-0981,related,waist-hip ratio is not waist circumference
+BMXWAIST,EAO-0982,related,waist-hip ratio is not waist circumference
+BMXWAIST,EAO-0013,related,adiposity / BMI
+BMXWAIST,EAO-0739,related,obesity as a diagnosis
+BPXSY1,EAO-0457,same,systolic blood pressure
+LBXTC,EAO-0472,same,total cholesterol
+LBDLDL,EAO-0296,same,LDL cholesterol
+LBDHDD,EAO-0219,same,HDL cholesterol
+LBXTR,EAO-0172,related,dyslipidemia
+LBXSUA,EAO-0667,related,hyperuricemia as a diagnosis
+URXUMA,EAO-0098,related,chronic kidney disease
+LBXSCR,EAO-0098,related,chronic kidney disease
+LBXSATSI,EAO-0360,related,non-alcoholic fatty liver disease
+LBXSASSI,EAO-0360,related,non-alcoholic fatty liver disease
+LBXSAPSI,EAO-0360,related,non-alcoholic fatty liver disease
+CFDDS,EAO-0105,same,digit symbol substitution -> cognitive function
+CFDDS,EAO-0108,related,cognitive impairment or decline
+CFDDS,EAO-0371,related,orientation
+CFDCIRSUM,EAO-0105,same,word list learning -> cognitive function
+CFDCIRSUM,EAO-0108,related,cognitive impairment or decline
+CFDAST,EAO-0105,same,animal fluency -> cognitive function
+CFDAST,EAO-0108,related,cognitive impairment or decline
+CFDCSR,EAO-0105,same,delayed recall -> cognitive function
+CFDCSR,EAO-0108,related,cognitive impairment or decline

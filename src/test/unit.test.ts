@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { renderText } from "../paper.js";
 import { compareMeta, summarizeMeta, vibration, type MetaRow } from "../results.js";
 import { searchCatalog } from "../studio.js";
 import { slugify, statsVersionFrom, validateCriteria, type Step, type StudyManifest } from "../study.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const m = { anchor: { type: "phenotype", variable: "LBXGLU" }, primary_model: 6 } as unknown as StudyManifest;
 const step = { id: "s02", type: "scan" } as Step;
@@ -84,4 +89,22 @@ test("statistics versions are read per step family", () => {
   assert.equal(statsVersionFrom(src, "evidence"), 2);
   assert.equal(statsVersionFrom(src, "atlas_seed"), 1);
   assert.equal(statsVersionFrom("# no versions", "scan"), 1);
+});
+
+test("the evidence entity map is well formed", () => {
+  const file = path.join(ROOT, "r", "evidence_entity_map.csv");
+  const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+  assert.deepEqual(lines[0].split(","), ["nhanes_code", "entity_id", "relation", "note"]);
+  const seen = new Set<string>();
+  for (const line of lines.slice(1)) {
+    const cells = line.split(",");
+    assert.equal(cells.length, 4, `four columns (no commas in the note): ${line}`);
+    const [code, entity, relation] = cells;
+    assert.match(code, /^[A-Z0-9_]+$/, line);
+    assert.match(entity, /^(EA[XO]-\d{4}|AT[XO]-[A-Z0-9_]+)$/, line);
+    assert.ok(relation === "same" || relation === "related", line);
+    const key = `${code}|${entity}`;
+    assert.ok(!seen.has(key), `duplicate row: ${key}`);
+    seen.add(key);
+  }
 });
