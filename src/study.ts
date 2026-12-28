@@ -253,6 +253,11 @@ export class StudyStore {
     return fs.existsSync(path.join(this.dir(m.id), "engine", "studio_mortality.R")) && fs.readFileSync(path.join(this.dir(m.id), "engine", "studio_engine.R"), "utf8").includes("studio_mortality.R");
   }
 
+  /** Studies pinned before the CTD lookup existed cannot run it until their engine is upgraded. */
+  hasCtd(m: StudyManifest): boolean {
+    return fs.existsSync(path.join(this.dir(m.id), "engine", "studio_ctd.R")) && fs.readFileSync(path.join(this.dir(m.id), "engine", "studio_engine.R"), "utf8").includes("studio_ctd.R");
+  }
+
   engineSha(m: StudyManifest): string {
     return engineHash(path.join(this.dir(m.id), "engine"));
   }
