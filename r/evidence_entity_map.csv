@@ -24,16 +24,15 @@ LBXGH,EAO-0274,related,insulin resistance
 LBXIN,EAO-0274,related,insulin resistance
 DIQ010,EAO-0482,same,diagnosed diabetes -> type 2 diabetes mellitus
 DIQ010,EAO-0943,related,incident diabetes
-BMXBMI,EAO-0889,same,body mass index
+BMXBMI,EAO-0889,related,body mass index (that paper predicts BMI from clinical labs; direction is reversed)
 BMXBMI,EAO-0013,same,adiposity / BMI
 BMXBMI,EAO-0891,same,BMI measured at about 17.6 years
 BMXBMI,EAO-0892,same,BMI measured at about 23 years
 BMXBMI,EAO-0739,related,obesity as a diagnosis
 BMXBMI,EAO-0379,related,overweight or obesity
-BMXWAIST,EAO-0981,related,waist-hip ratio is not waist circumference
-BMXWAIST,EAO-0982,related,waist-hip ratio is not waist circumference
 BMXWAIST,EAO-0013,related,adiposity / BMI
 BMXWAIST,EAO-0739,related,obesity as a diagnosis
+BMXWAIST,EAO-0379,related,overweight or obesity
 BPXSY1,EAO-0457,same,systolic blood pressure
 LBXTC,EAO-0472,same,total cholesterol
 LBDLDL,EAO-0296,same,LDL cholesterol
