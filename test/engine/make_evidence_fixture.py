@@ -38,3 +38,30 @@ con.execute(f"""CREATE TABLE ass AS SELECT * FROM (VALUES {','.join(rows)}) t(as
 con.execute(f"COPY ent TO '{out}/atlas_entities.parquet' (FORMAT parquet)")
 con.execute(f"COPY ass TO '{out}/atlas_associations.parquet' (FORMAT parquet)")
 print("evidence fixture written to", out)
+
+# ---- CTD fixture: cadmium (D002104) and lead (D007854), in <data dir>/ctd/parquet ----
+ctd = os.path.join(os.path.dirname(os.path.dirname(out)), "ctd", "parquet")
+os.makedirs(ctd, exist_ok=True)
+con.execute("""CREATE TABLE ctd_chem_disease AS SELECT * FROM (VALUES
+  ('D002104','Cadmium','7440-43-9','Diabetes Mellitus, Type 2','MESH:D003924','marker/mechanism','','','','11111|22222'),
+  ('D002104','Cadmium','7440-43-9','Hyperglycemia','MESH:D006943','marker/mechanism','','','','33333'),
+  ('D002104','Cadmium','7440-43-9','Insulin Resistance','MESH:D007333','','SLC30A8','42.5','',''),
+  ('D002104','Cadmium','7440-43-9','Kidney Diseases','MESH:D007674','marker/mechanism','','','','44444'),
+  ('D002104','Cadmium','7440-43-9','Neoplasms','MESH:D009369','marker/mechanism','','','','55555'),
+  ('D007854','Lead','7439-92-1','Hyperglycemia','MESH:D006943','','GPX1','17.25','','')
+) t(mesh_id, chemical_name, cas, disease_name, disease_id, direct_evidence, inference_gene_symbol, inference_score, omim_ids, pubmed_ids)""")
+con.execute("""CREATE TABLE ctd_chem_gene AS SELECT * FROM (VALUES
+  ('D002104','Cadmium','7440-43-9','MT1A','4489','Homo sapiens','9606','increases expression','increases^expression','1'),
+  ('D002104','Cadmium','7440-43-9','MT1A','4489','Homo sapiens','9606','affects binding','affects^binding','2'),
+  ('D002104','Cadmium','7440-43-9','HMOX1','3162','Homo sapiens','9606','increases expression','increases^expression','3'),
+  ('D002104','Cadmium','7440-43-9','Mt1','17748','Mus musculus','10090','increases expression','increases^expression','4'),
+  ('D007854','Lead','7439-92-1','ALAD','210','Homo sapiens','9606','decreases activity','decreases^activity','5')
+) t(mesh_id, chemical_name, cas, gene_symbol, gene_id, organism, organism_id, interaction, interaction_actions, pubmed_ids)""")
+con.execute("""CREATE TABLE ctd_chem_pathway AS SELECT * FROM (VALUES
+  ('D002104','Cadmium','7440-43-9','Metallothioneins bind metals','REACT:R-HSA-5661231','1e-20','1e-18','12','40','400'),
+  ('D002104','Cadmium','7440-43-9','Oxidative stress response','REACT:R-HSA-9818027','1e-9','1e-7','8','40','400'),
+  ('D002104','Cadmium','7440-43-9','Not enriched','REACT:R-HSA-0','0.4','0.9','1','40','400')
+) t(mesh_id, chemical_name, cas, pathway_name, pathway_id, p_value, corrected_p_value, target_genes, gene_count, total_genes)""")
+for t in ("ctd_chem_disease", "ctd_chem_gene", "ctd_chem_pathway"):
+    con.execute(f"COPY {t} TO '{ctd}/{t}.parquet' (FORMAT parquet)")
+print("ctd fixture written to", ctd)

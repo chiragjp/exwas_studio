@@ -48,7 +48,7 @@ export async function startRun(store: StudyStore, m: StudyManifest, step: Step, 
   if (step.type === "atlas_seed" && !cfg.atlasDb) throw new Error("No atlas summary database found. Set EXWAS_STUDIO_ATLAS_DB or EXWAS_STUDIO_DATA_DIR.");
 
   let sourceRunId: string | undefined;
-  if (step.type === "evidence" && !cfg.evidenceDir) throw new Error("Evidence atlas parquet not found. Build it with exposomeql's `npm run atlas-etl` (into <data dir>/exposomeatlas/parquet) or set EXWAS_STUDIO_EVIDENCE_DIR.");
+  if (step.type === "evidence" && !cfg.evidenceDir && !cfg.ctdDir) throw new Error("Neither the Evidence Atlas parquet nor the CTD parquet was found. Build the atlas with exposomeql's `npm run atlas-etl` (into <data dir>/exposomeatlas/parquet) and CTD with `npx tsx scripts/ctd-etl.ts` (into <data dir>/ctd/parquet), or set EXWAS_STUDIO_EVIDENCE_DIR / EXWAS_STUDIO_CTD_DIR.");
   if (step.type === "replication" || step.type === "evidence") {
     const src = store.getStep(m, String(step.params.source_step_id));
     const srcRun = store.lastRun(src, "done");

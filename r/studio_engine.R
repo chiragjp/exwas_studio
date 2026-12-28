@@ -55,6 +55,7 @@ SERIES_YEARS <- c(A = 1999, B = 2001, C = 2003, D = 2005, E = 2007, F = 2009,
 local({
   here <- unlist(lapply(sys.frames(), function(f) f$ofile))
   source(file.path(dirname(utils::tail(here, 1)), "studio_mortality.R"), local = globalenv())
+  source(file.path(dirname(utils::tail(here, 1)), "studio_ctd.R"), local = globalenv())
 })
 
 studio_log <- function(...) {
@@ -886,7 +887,10 @@ summarise_evidence <- function(rec) {
 studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
   pq <- Sys.getenv("EXWAS_STUDIO_EVIDENCE_DIR")
   ent_file <- file.path(pq, "atlas_entities.parquet"); ass_file <- file.path(pq, "atlas_associations.parquet")
-  if (!file.exists(ass_file)) stop("Evidence atlas parquet not found in ", pq, ". Build it with exposomeql's `npm run atlas-etl` or set EXWAS_STUDIO_EVIDENCE_DIR.")
+  have_atlas <- file.exists(ass_file)
+  have_ctd <- !isFALSE(params$ctd) && nzchar(ctd_dir()) && file.exists(file.path(ctd_dir(), "ctd_chem_disease.parquet"))
+  if (!have_atlas && !have_ctd) stop("Evidence atlas parquet not found in ", pq, ". Build it with exposomeql's `npm run atlas-etl` or set EXWAS_STUDIO_EVIDENCE_DIR; CTD alone would also do (EXWAS_STUDIO_CTD_DIR).")
+  if (!have_atlas) studio_log("no evidence atlas in ", pq, ": looking the hits up in CTD only")
   meta <- tibble::as_tibble(jsonlite::read_json(file.path(source_dir, "output", "meta.json"), simplifyVector = TRUE))
   model <- if (is.null(params$model)) 6 else params$model
   thr <- if (is.null(params$filter)) "fdr" else params$filter
@@ -898,6 +902,7 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
   if (nrow(hits) == 0) stop("no associations from the source step pass the filter (", thr, ", model ", model, ")")
 
   pairs <- hits |> dplyr::transmute(pair_id = dplyr::row_number(), ex_code = exposure, ph_code = phenotype)
+  if (have_atlas) {
   pairs_csv <- file.path(out_dir, "pairs.csv"); utils::write.csv(pairs, pairs_csv, row.names = FALSE)
   map_csv <- file.path(getOption("exwas_studio.engine_dir", "."), "evidence_entity_map.csv")
   if (!file.exists(map_csv)) { map_csv <- file.path(out_dir, "entity_map.csv"); utils::write.csv(tibble(nhanes_code = "", entity_id = "", relation = ""), map_csv, row.names = FALSE) }
@@ -986,14 +991,25 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
       label = dplyr::coalesce(label, ifelse(atlas_can_answer, "no literature", "not covered")),
       externally_supported = !is.na(external_dominant) & external_dominant == nhanes_direction & external_label %in% c("strong", "partial"),
       externally_contradicted = !is.na(external_dominant) & external_dominant != nhanes_direction & external_dominant != "null" & external_label %in% c("strong", "partial"))
+  } else {
+    rec <- tibble::tibble(pair_id = integer(), paper_id = character(), cohort = character(), cohort_kind = character(),
+                          direction = character(), passed_fdr = logical(), metric = character(), nhanes_based = logical(),
+                          match_type = character(), phenotype = character())
+    out <- hits |> dplyr::mutate(pair_id = dplyr::row_number(), nhanes_direction = ifelse(estimate > 0, "positive", "negative"),
+                                 n_records = 0L, n_related_records = 0L, coverage = "no evidence atlas on this machine",
+                                 atlas_can_answer = FALSE, label = "not covered", external_label = "not covered",
+                                 externally_supported = FALSE, externally_contradicted = FALSE)
+  }
   write_table(out, out_dir, "evidence")
   write_table(rec, out_dir, "evidence_records")
+  ctd <- if (isFALSE(params$ctd)) NULL else tryCatch(studio_ctd(pairs, out_dir),
+                                                     error = function(e) { studio_log("CTD lookup failed: ", conditionMessage(e)); NULL })
   write_table(hits, out_dir, "meta")
   coverage_counts <- as.list(table(factor(out$coverage)))
   write_run_info(out_dir, params, list(source_step = basename(source_dir), evidence_dir = basename(pq),
                                        n_targets = nrow(hits), n_with_literature = sum(out$n_records > 0),
                                        n_atlas_can_answer = sum(out$atlas_can_answer), n_with_related = sum(out$n_related_records > 0),
-                                       coverage = coverage_counts, related_outcomes = use_related))
+                                       coverage = coverage_counts, related_outcomes = use_related, ctd = ctd))
   invisible(out)
 }
 

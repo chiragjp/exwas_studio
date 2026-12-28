@@ -1,0 +1,60 @@
+nhanes_code,pattern,relation,note
+MORT_CANCER,%neoplasm%,same,death from cancer
+MORT_CANCER,%carcinoma%,same,
+MORT_HEART,%heart disease%,same,death from heart disease
+MORT_HEART,%myocardial%,same,
+MORT_HEART,%coronary%,same,
+MORT_CVD,%cardiovascular disease%,same,death from heart disease or stroke
+MORT_CVD,%heart disease%,same,
+MORT_CVD,%stroke%,same,
+MORT_STROKE,%stroke%,same,death from stroke
+MORT_STROKE,%cerebrovascular%,same,
+MORT_DIABETES,%diabetes mellitus%,same,death from diabetes
+MORT_RESP,%pulmonary disease, chronic obstructive%,same,death from chronic lower respiratory disease
+MORT_RESP,%respiratory tract disease%,same,
+MORT_KIDNEY,%kidney disease%,same,death from kidney disease
+MORT_KIDNEY,%renal insufficiency%,same,
+MORT_ALZHEIMER,%alzheimer%,same,death from Alzheimer's disease
+MORT_ALZHEIMER,%dementia%,related,
+MORT_FLU,%pneumonia%,same,death from influenza or pneumonia
+MORT_FLU,%influenza%,same,
+LBXGLU,%diabetes mellitus%,same,fasting glucose
+LBXGLU,%hyperglycemia%,same,
+LBXGLU,%insulin resistance%,same,
+LBXGH,%diabetes mellitus%,same,glycohemoglobin
+LBXGH,%hyperglycemia%,same,
+LBXIN,%insulin resistance%,same,insulin
+LBXIN,%hyperinsulinism%,same,
+DIQ010,%diabetes mellitus%,same,told you have diabetes
+BMXBMI,%obesity%,same,body mass index
+BMXBMI,%overweight%,same,
+BMXWAIST,%obesity, abdominal%,same,waist circumference
+BMXWAIST,%obesity%,same,
+BPXSY1,%hypertension%,same,systolic blood pressure
+BPXDI1,%hypertension%,same,diastolic blood pressure
+BPQ020,%hypertension%,same,told you have high blood pressure
+LBXTC,%hypercholesterolemia%,same,total cholesterol
+LBXTC,%dyslipidemias%,same,
+LBDLDL,%hypercholesterolemia%,same,LDL cholesterol
+LBDLDL,%dyslipidemias%,same,
+LBXTR,%hypertriglyceridemia%,same,triglycerides
+LBXTR,%dyslipidemias%,same,
+LBDHDD,%dyslipidemias%,same,HDL cholesterol
+LBXSCR,%kidney disease%,same,serum creatinine
+LBXSCR,%renal insufficiency%,same,
+URXUMA,%albuminuria%,same,urinary albumin
+URXUMA,%kidney disease%,same,
+LBXSATSI,%liver disease%,same,ALT
+LBXSATSI,%chemical and drug induced liver injury%,same,
+LBXSASSI,%liver disease%,same,AST
+LBXSAPSI,%liver disease%,same,alkaline phosphatase
+LBXSUA,%hyperuricemia%,same,uric acid
+LBXSUA,%gout%,related,
+LBXCRP,%inflammation%,same,C-reactive protein
+LBXHGB,%anemia%,same,haemoglobin
+LBXTSH1,%thyroid disease%,same,thyroid stimulating hormone
+LBXTSH1,%hypothyroidism%,same,
+LBXSCA,%bone disease%,related,serum calcium
+CFDDS,%cognition disorders%,same,digit symbol substitution score
+CFDDS,%cognitive dysfunction%,same,
+CFDDS,%dementia%,related,

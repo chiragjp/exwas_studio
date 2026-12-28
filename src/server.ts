@@ -26,6 +26,7 @@ How to work:
 - Deaths are phenotypes too: MORT_ALL (any cause) and MORT_CVD, MORT_HEART, MORT_STROKE, MORT_CANCER, MORT_DIABETES, MORT_KIDNEY and others (find_variable "mortality"). NHANES adults are linked to the National Death Index up to the end of 2019. Results are hazard ratios from survey-weighted Cox models (estimate = log hazard ratio); report hazard_ratio with hr_low-hr_high and n_deaths. These studies are prospective, but sick people can have altered exposures: check reverse causation with a sensitivity step that sets exclude_first_years (2 or 5), and adjust for smoking (extra_covariates LBXCOT or SMQ020), which the default models leave out. A PheWAS scan includes the mortality outcomes.
 - Recomputed scans run in the background (minutes to an hour). Check study_status; do not re-add a step to "retry" it, use run_step.
 - Report only numbers returned by get_results/compare_steps/study_status. Cite the step id (e.g. "s03") next to each number. NHANES is cross-sectional (except for deaths): write "associated with", never causal language, and mention multiple testing (FDR) and heterogeneity (I²).
+- The evidence step adds CTD (Comparative Toxicogenomics Database) to the literature lookup: for each hit, whether curators have linked that chemical to that disease, which human genes it interacts with and which pathways those genes enrich. Report it as mechanism and plausibility only. CTD carries no direction, no effect size and no population, so never write that CTD "supports", "confirms" or "replicates" an association, and never infer a direction from it. A chemical that is not in the CTD map, or a phenotype with no disease term, is "not looked up", not "no link".
 - For the paper, use paper_methods for Methods, and write other sections with paper_write using tokens such as {{s02.n_fdr}}, {{s02.top1.description}} or {{s02.hit.LBXBCD.estimate|3}} instead of typing numbers. paper_render resolves tokens and lists any that are unresolved. Formats: |p (p-value), |2 (decimals), |pct, |int.
 - When data is refreshed, refresh_data re-runs stale steps and records what changed in CHANGES.md; the manuscript re-renders with the new numbers.`;
 
@@ -207,7 +208,7 @@ export function createServer(cfg: StudioConfig): McpServer {
 - dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
 - vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.
 - ranges: exposure percentiles for a demographic profile (profile {age, sex, ethnicity?, pir?}; targets or category), e.g. for the exposures that came up in a scan.
-- evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support).`,
+- evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support), and against CTD (ctdbase.org): curated chemical-disease links, the chemical's interacting genes and its enriched pathways. CTD has no direction and no population: it speaks to biological plausibility, never to whether an association replicates.`,
       inputSchema: {
         type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence", "ranges"]),
         title: z.string().describe("Short name, e.g. 'Full ExWAS in pregnant women'"),
@@ -226,6 +227,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         source_model: z.number().int().min(1).max(9).optional().describe("For evidence: model of the source step (default primary)"),
         max_targets: z.number().int().optional().describe("For evidence: at most this many hits (default 100)"),
         related_outcomes: z.boolean().optional().describe("For evidence: also report literature on related outcomes from the entity map (labelled related, never counted as support). Default true"),
+        ctd: z.boolean().optional().describe("For evidence: also look the hits up in CTD (chemical-disease links, genes, pathways). Default true when the CTD data is present"),
         profile: z.object({
           age: z.number().min(1).max(85),
           sex: z.enum(["male", "female"]),

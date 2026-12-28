@@ -98,6 +98,37 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
     assert.equal(row.target, "LBXBCD");
     assert.equal(row.papers, 4); // includes the NHANES-based paper; nhanes_atlas layer excluded
     assert.equal(row.external_label, "partial");
+
+    // CTD: mechanism for the same hits (cadmium is curated for hyperglycaemia; lead only inferred)
+    const ctd = evs.extra!.ctd as any;
+    assert.ok(ctd, JSON.stringify(evs.extra));
+    const cd = (ctd.links as any[]).find((r) => r.target === "LBXBCD");
+    assert.equal(cd.link, "curated chemical-disease link");
+    assert.equal(cd.ctd_chemical, "Cadmium");
+    assert.match(cd.curated_diseases, /Hyperglycemia/);
+    assert.doesNotMatch(cd.curated_diseases, /Kidney|Neoplasms/); // other diseases of the chemical are not this pair's
+    assert.equal(cd.genes, 2); // human genes only
+    assert.match(cd.top_genes, /^MT1A/); // most interactions first
+    assert.match(cd.top_pathways, /Metallothioneins/);
+    assert.doesNotMatch(cd.top_pathways, /Not enriched/);
+    assert.equal(ctd.n_curated, 1);
+    const lead = (ctd.links as any[]).find((r) => r.target === "LBXBPB");
+    if (lead) assert.equal(lead.link, "inferred link only (shared genes)");
+    // a hit whose exposure CTD does not know is "not looked up", never "no link"
+    assert.ok((ctd.not_looked_up as any[]).every((r) => /not in the CTD chemical map|no CTD disease term/.test(r.reason)));
+
+    // CTD alone, on a machine without the Evidence Atlas export
+    const atlasFile = path.join(data, "exposomeatlas", "parquet", "atlas_associations.parquet");
+    fs.renameSync(atlasFile, atlasFile + ".hidden");
+    const noAtlas = new Studio(loadConfig({ ...process.env, EXWAS_STUDIO_DATA_DIR: data, EXWAS_STUDIO_HOME: path.join(tmp, "studies"), EXWAS_STUDIO_CORES: "1" }));
+    assert.equal(noAtlas.cfg.evidenceDir, null);
+    assert.ok(noAtlas.cfg.ctdDir);
+    const mn = noAtlas.study(m.id);
+    const { step: ctdOnly } = await noAtlas.addAnalysis(mn, { type: "evidence", title: "CTD only", rationale: "test", prespecified: true, params: { source_step_id: scan.id, filter: "fdr" }, run: true });
+    const co = summarizeStep(noAtlas.store, mn, noAtlas.store.getStep(noAtlas.study(m.id), ctdOnly.id))!;
+    fs.renameSync(atlasFile + ".hidden", atlasFile);
+    assert.equal((co.extra!.ctd as any).n_curated, 1, JSON.stringify(co.extra));
+    assert.equal(co.extra!.n_atlas_can_answer, 0);
   }
 
   // figures
