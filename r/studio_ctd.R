@@ -35,6 +35,20 @@ ctd_phenotype_terms <- function(codes) {
   m[m$nhanes_code %in% codes, c("nhanes_code", "pattern", "relation"), drop = FALSE]
 }
 
+# Variables that are not chemicals at all (behaviour, infection, counts): CTD cannot cover them,
+# and saying "not in the chemical map" would read as an oversight. Patterns live beside this file.
+ctd_not_chemical <- function(codes) {
+  f <- ctd_engine_csv("ctd_not_chemical.csv")
+  if (!file.exists(f)) return(rep(NA_character_, length(codes)))
+  m <- utils::read.csv(f, stringsAsFactors = FALSE, colClasses = "character")
+  out <- rep(NA_character_, length(codes))
+  for (i in seq_len(nrow(m))) {
+    hit <- is.na(out) & grepl(m$pattern[i], codes)
+    out[hit] <- m$kind[i]
+  }
+  out
+}
+
 ctd_chemicals <- function(codes) {
   f <- ctd_engine_csv("ctd_chemical_map.csv")
   if (!file.exists(f)) return(tibble::tibble(nhanes_code = character(), mesh_id = character(), ctd_name = character(), mesh_match = character()))
@@ -115,7 +129,11 @@ studio_ctd <- function(pairs, out_dir, dir = ctd_dir()) {
     FROM p GROUP BY mesh_id ORDER BY mesh_id", q(files[["pathway"]]))), out_dir) else tibble()
 
   mapped <- pairs |> dplyr::left_join(chem, by = c("ex_code" = "nhanes_code")) |>
-    dplyr::mutate(has_terms = ph_code %in% terms$nhanes_code)
+    dplyr::mutate(has_terms = ph_code %in% terms$nhanes_code, not_chemical = ctd_not_chemical(ex_code))
+  empty_pair <- tibble::tibble(pair_id = integer(), n_disease_records = integer(), n_curated = integer(), n_inferred = integer(),
+                              n_related = integer(), curated_diseases = character(), curated_evidence = character(),
+                              inferred_diseases = character(), max_inference_score = numeric(), inference_genes = character(),
+                              n_pubmed = integer())
   per_pair <- if (nrow(disease)) {
     disease$curated <- disease$direct_evidence != ""
     disease |> dplyr::group_by(pair_id) |> dplyr::summarise(
@@ -130,7 +148,7 @@ studio_ctd <- function(pairs, out_dir, dir = ctd_dir()) {
       inference_genes = paste(utils::head(unique(unlist(strsplit(paste(inference_gene_symbol[!curated], collapse = "|"), "[|]"))), 8), collapse = "; "),
       n_pubmed = dplyr::n_distinct(unlist(strsplit(paste(pubmed_ids[curated], collapse = "|"), "[|]"))),
       .groups = "drop")
-  } else tibble::tibble(pair_id = integer())
+  } else empty_pair
 
   out <- mapped |> dplyr::left_join(per_pair, by = "pair_id") |>
     dplyr::left_join(chem_ctx, by = c("mesh_id", "ctd_name")) |>
@@ -140,6 +158,7 @@ studio_ctd <- function(pairs, out_dir, dir = ctd_dir()) {
                     ~ dplyr::coalesce(as.integer(.x), 0L)),
       max_inference_score = ifelse(is.finite(max_inference_score), max_inference_score, NA_real_),
       ctd_link = dplyr::case_when(
+        is.na(mesh_id) & !is.na(not_chemical) ~ paste0("not a chemical (", not_chemical, "), so CTD has nothing on it"),
         is.na(mesh_id) ~ "exposure not in the CTD chemical map",
         !has_terms ~ "no CTD disease term for this phenotype",
         n_curated > 0 ~ "curated chemical-disease link",
@@ -147,7 +166,11 @@ studio_ctd <- function(pairs, out_dir, dir = ctd_dir()) {
         n_related > 0 ~ "link to a related disease only",
         TRUE ~ "no CTD link for this disease"),
       # Only the last three are informative absences; the first two mean CTD was not asked.
-      ctd_can_answer = !ctd_link %in% c("exposure not in the CTD chemical map", "no CTD disease term for this phenotype"))
+      ctd_can_answer = !is.na(mesh_id) & has_terms) |>
+    # several NHANES variables can share one CTD chemical (a metabolite and its parent, two isomers):
+    # their CTD rows are then the same evidence, not independent corroboration.
+    dplyr::group_by(mesh_id) |> dplyr::mutate(shares_chemical_with = ifelse(is.na(mesh_id) | dplyr::n() < 2, NA_character_,
+      vapply(seq_len(dplyr::n()), function(i) paste(ex_code[-i], collapse = "; "), ""))) |> dplyr::ungroup()
   write_table(out, out_dir, "ctd")
   write_table(disease, out_dir, "ctd_records")
   studio_log(sprintf("CTD: %d of %d hits have a curated chemical-disease link, %d could not be looked up",
@@ -156,7 +179,8 @@ studio_ctd <- function(pairs, out_dir, dir = ctd_dir()) {
        n_inferred_only = sum(out$ctd_link == "inferred link only (shared genes)"),
        n_no_link = sum(out$ctd_link == "no CTD link for this disease"),
        n_cannot_answer = sum(!out$ctd_can_answer),
-       exposures_not_mapped = unique(out$ex_code[is.na(out$mesh_id)]),
+       exposures_not_mapped = unique(out$ex_code[is.na(out$mesh_id) & is.na(out$not_chemical)]),
+       exposures_not_chemicals = unique(out$ex_code[!is.na(out$not_chemical)]),
        phenotypes_without_terms = unique(out$ph_code[!out$has_terms]),
        ctd_dir = basename(dir))
 }

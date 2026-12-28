@@ -117,6 +117,21 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
     // a hit whose exposure CTD does not know is "not looked up", never "no link"
     assert.ok((ctd.not_looked_up as any[]).every((r) => /not in the CTD chemical map|no CTD disease term/.test(r.reason)));
 
+    // a phenotype with no CTD disease term: the chemical context, not a crash and not "no link"
+    const ctdMap = path.join(studio.store.dir(m.id), "engine", "ctd_phenotype_map.csv");
+    const mapKeep = fs.readFileSync(ctdMap, "utf8");
+    fs.writeFileSync(ctdMap, mapKeep.split("\n").filter((l) => !l.startsWith("LBXGLU")).join("\n"));
+    const noTerm = await run("evidence", "CTD without a disease term", { source_step_id: scan.id, filter: "fdr" });
+    fs.writeFileSync(ctdMap, mapKeep);
+    const nt = summarizeStep(studio.store, m, noTerm)!.extra!.ctd as any;
+    assert.equal(nt.error, undefined, JSON.stringify(nt));
+    assert.equal(nt.n_curated, 0);
+    assert.ok(nt.n_cannot_answer >= 1);
+    const ctx = (nt.chemical_context as any[]).find((r) => r.target === "LBXBCD");
+    assert.equal(ctx.diseases_curated_for_this_chemical, 4); // the whole chemical, not this phenotype
+    assert.match(ctx.examples, /Kidney Diseases/);
+    assert.ok((nt.not_looked_up as any[]).every((r) => /no CTD disease term/.test(r.reason)));
+
     // CTD alone, on a machine without the Evidence Atlas export
     const atlasFile = path.join(data, "exposomeatlas", "parquet", "atlas_associations.parquet");
     fs.renameSync(atlasFile, atlasFile + ".hidden");

@@ -283,11 +283,18 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       })),
       ...(() => {
         const ctd = store.readOutput<Record<string, any>[]>(m, step, "ctd") ?? [];
-        if (!ctd.length) return {};
+        const info = store.readOutput<Record<string, any>>(m, step, "run_info") as Record<string, any> | null;
+        const failed = (info?.ctd as Record<string, any> | null)?.error;
+        if (!ctd.length) {
+          if (failed) return { ctd: { error: `The CTD lookup failed: ${failed}` } };
+          if (step.params.ctd === false) return {};
+          if (!store.hasCtd(m)) return { ctd: { not_run: "This study's pinned engine predates the CTD lookup. Run study_upgrade_engine, then re-run this step." } };
+          return { ctd: { not_run: "No CTD data was found on this machine (<data dir>/ctd/parquet, or EXWAS_STUDIO_CTD_DIR). Build it with exposomeql's `npx tsx scripts/ctd-etl.ts`." } };
+        }
         const by = (f: (r: Record<string, any>) => boolean) => ctd.filter(f).length;
         return {
           ctd: {
-            note: "CTD (ctdbase.org) is laboratory and literature knowledge about a chemical: which genes it interacts with, which diseases it is linked to, which pathways those genes enrich. It has no direction, no effect size and no population, so it can make an association biologically plausible but can never support, replicate or contradict it. A curated link means CTD curators read a paper linking the chemical to the disease (marker/mechanism, or therapeutic use); an inferred link only means they share interacting genes.",
+            note: "CTD (ctdbase.org) is laboratory and literature knowledge about a chemical: which genes it interacts with, which diseases it is linked to, which pathways those genes enrich. It has no direction, no effect size and no population, so it can make an association biologically plausible but can never support, replicate or contradict it. A curated link means CTD curators read a paper linking the chemical to the disease (marker/mechanism, or therapeutic use); an inferred link only means they share interacting genes. Read mesh_match before quoting a link: 'exact' is the measured substance itself, 'parent' is the compound a measured metabolite comes from and 'class' a group of substances, so the CTD evidence is then about the parent or the group, not about what NHANES measured. shares_chemical_with names the other variables of this scan that CTD treats as the same chemical; their links are the same evidence, not independent corroboration.",
             n_curated: by((r) => r.ctd_link === "curated chemical-disease link"),
             n_inferred_only: by((r) => r.ctd_link === "inferred link only (shared genes)"),
             n_no_link: by((r) => r.ctd_link === "no CTD link for this disease"),
@@ -297,6 +304,14 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
               ctd_chemical: r.ctd_name, mesh_match: r.mesh_match, link: r.ctd_link,
               curated_diseases: r.curated_diseases || undefined, evidence_type: r.curated_evidence || undefined,
               inferred_diseases: r.inferred_diseases || undefined, max_inference_score: r.max_inference_score ?? undefined,
+              genes: r.n_genes || undefined, top_genes: r.top_genes || undefined, top_pathways: r.top_pathways || undefined,
+              shares_chemical_with: r.shares_chemical_with || undefined,
+            })),
+            // The chemical itself, for hits whose phenotype has no CTD disease term (all-cause death, say)
+            chemical_context: ctd.filter((r) => r.ctd_can_answer === false && r.mesh_id).slice(0, topN).map((r) => ({
+              target: m.anchor.type === "phenotype" ? r.ex_code : r.ph_code,
+              ctd_chemical: r.ctd_name, mesh_match: r.mesh_match,
+              diseases_curated_for_this_chemical: r.n_curated_diseases || undefined, examples: r.top_curated_diseases || undefined,
               genes: r.n_genes || undefined, top_genes: r.top_genes || undefined, top_pathways: r.top_pathways || undefined,
             })),
             not_looked_up: ctd.filter((r) => r.ctd_can_answer === false).slice(0, topN).map((r) => ({ exposure: r.ex_code, phenotype: r.ph_code, reason: r.ctd_link })),

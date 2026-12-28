@@ -1,0 +1,8 @@
+pattern,kind,note
+^PAQ_|^PA_|^PAD|^PAQ,behaviour,physical activity; no chemical to look up
+^SMQ|^SMD,behaviour,smoking behaviour; its biomarkers (LBXCOT cotinine) are in CTD
+^HOQ|^HOD,housing,questionnaire about the home
+^DS[0-9]?DSCNT$|^DSD|CNT$,count,number of products or supplements taken
+NUMF$,count,number of foods reported
+^LBDH[BC]|^LBXHC|^LBDHD|^LBXHE,infection,serology for an infection, not a chemical exposure
+^LBXHBS|^LBXHA,infection,serology for an infection, not a chemical exposure

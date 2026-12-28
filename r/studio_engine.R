@@ -1003,7 +1003,7 @@ studio_evidence <- function(params, out_dir, source_dir, nhanes_db) {
   write_table(out, out_dir, "evidence")
   write_table(rec, out_dir, "evidence_records")
   ctd <- if (isFALSE(params$ctd)) NULL else tryCatch(studio_ctd(pairs, out_dir),
-                                                     error = function(e) { studio_log("CTD lookup failed: ", conditionMessage(e)); NULL })
+                                                     error = function(e) { studio_log("CTD lookup failed: ", conditionMessage(e)); list(error = conditionMessage(e)) })
   write_table(hits, out_dir, "meta")
   coverage_counts <- as.list(table(factor(out$coverage)))
   write_run_info(out_dir, params, list(source_step = basename(source_dir), evidence_dir = basename(pq),
