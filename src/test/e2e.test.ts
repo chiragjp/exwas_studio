@@ -133,7 +133,7 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
     assert.ok((nt.not_looked_up as any[]).every((r) => /no CTD disease term/.test(r.reason)));
 
     // the reverse lookup: start from the literature, report what the scan says, nulls included
-    fs.appendFileSync(mapFile, "LBXGLU,EAO-0003,related,test only\n");
+    fs.appendFileSync(mapFile, "LBXGLU,EAO-0003,related,test only\nLBXBPB,EAX-0001,same,a second NHANES variable for one published exposure\n");
     const lit = await run("literature_check", "What this scan says about published findings", { source_step_id: scan.id });
     const ls = summarizeStep(studio.store, m, lit)!;
     const lx = ls.extra!;
@@ -145,6 +145,9 @@ test("full study lifecycle on the fixture", { skip: !hasR && "Rscript + nhanespe
     assert.ok(all.every((r) => r.nhanes_variable === "LBXBCD" && r.this_scan && typeof r.this_scan.p_value === "number"), JSON.stringify(all));
     assert.ok(all.some((r) => r.related_outcome === "y"), JSON.stringify(all)); // the related outcome is labelled, not silently mixed in
     assert.equal(Object.values(lx.verdicts as Record<string, number>).reduce((a, b) => a + b, 0), 4);
+    // one published finding measured by two NHANES variables gets ONE verdict, from the better-measured one
+    assert.ok(all.every((r) => r.other_variables_for_this_exposure && /LBXBPB/.test(r.other_variables_for_this_exposure)), JSON.stringify(all[0]));
+    assert.equal(new Set(all.map((r) => r.published_in + r.published)).size, all.length);
     // with NHANES-based papers kept, the fourth glucose paper comes back too
     const litAll = await run("literature_check", "Published findings including NHANES papers", { source_step_id: scan.id, include_nhanes_papers: true });
     assert.equal(summarizeStep(studio.store, m, litAll)!.extra!.n_published_findings, 4 + 1);

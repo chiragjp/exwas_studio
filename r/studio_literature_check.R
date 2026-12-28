@@ -27,7 +27,8 @@ literature_verdict <- function(scan_p, scan_estimate, published_direction, alpha
   dplyr::case_when(
     is.na(scan_p) ~ "not estimated in this study",
     !published_direction %in% c("positive", "negative") ~ dplyr::if_else(scan_p < alpha, "this scan finds an association where the paper reported none", "both null"),
-    scan_p >= alpha ~ "null in this scan",
+    scan_p >= alpha & sign(scan_estimate) == dplyr::if_else(published_direction == "positive", 1, -1) ~ "null in this scan (point estimate in the same direction)",
+    scan_p >= alpha ~ "null in this scan (point estimate in the opposite direction)",
     sign(scan_estimate) == dplyr::if_else(published_direction == "positive", 1, -1) ~ "same direction",
     TRUE ~ "opposite direction")
 }
@@ -100,8 +101,9 @@ studio_literature_check <- function(params, out_dir, source_dir, nhanes_db) {
   scan_small <- scan |> dplyr::select(dplyr::all_of(scan_cols))
   names(scan_small) <- paste0("scan_", names(scan_small))
   scan_small <- scan_small |> dplyr::rename(code = scan_exposure) |> dplyr::distinct(code, .keep_all = TRUE)
+  rows <- rows |> dplyr::left_join(scan_small, by = "code")
+  for (v in c("scan_k", "scan_n_total", "scan_p_fdr", "scan_std_error")) if (!v %in% names(rows)) rows[[v]] <- NA_real_
   rows <- rows |>
-    dplyr::left_join(scan_small, by = "code") |>
     dplyr::mutate(
       measured_in_this_study = !is.na(code),
       estimated_in_this_study = !is.na(scan_p_value),
@@ -112,6 +114,33 @@ studio_literature_check <- function(params, out_dir, source_dir, nhanes_db) {
         TRUE ~ literature_verdict(scan_p_value, scan_estimate, direction, alpha)),
       passes_fdr_here = !is.na(scan_p_fdr) & scan_p_fdr < 0.05)
 
+  # One published finding can be measured by more than one NHANES variable (PFOA
+  # is LBXPFOA in 2003-2012 and LBXNFOA in 2015-2020). Report one verdict per
+  # published finding, taken from the best-measured variable - the one resting on
+  # the most cycles - and keep the others beside it, so a single finding can never
+  # appear in two contradictory buckets at once.
+  per_variable <- rows |> dplyr::transmute(
+    assoc_id, paper_id, published_exposure = exposure, nhanes_code = code,
+    nhanes_estimate = scan_estimate, nhanes_p_value = scan_p_value, nhanes_p_fdr = scan_p_fdr,
+    nhanes_k = scan_k, estimated_in_this_study, verdict)
+  write_table(per_variable, out_dir, "literature_check_variables")
+  rows <- rows |>
+    dplyr::group_by(assoc_id) |>
+    dplyr::mutate(
+      n_variables = dplyr::n(),
+      other_variables = vapply(seq_len(n_variables[1]), function(i) {
+        j <- setdiff(seq_len(n_variables[1]), i)
+        if (!length(j)) return(NA_character_)
+        paste(sprintf("%s (estimate %.4g, p %.3g%s)", code[j], scan_estimate[j], scan_p_value[j],
+                      ifelse(is.na(scan_k[j]), "", sprintf(", k %d", as.integer(scan_k[j])))), collapse = "; ")
+      }, character(1)),
+      # best measured = most cycles, then most participants, then by code, so the
+      # choice never depends on which variable happens to be significant
+      rank = order(order(-dplyr::coalesce(as.numeric(scan_k), -1), -dplyr::coalesce(as.numeric(scan_n_total), -1), code))) |>
+    dplyr::ungroup() |>
+    dplyr::filter(rank == 1) |>
+    dplyr::select(-rank)
+
   out <- rows |> dplyr::transmute(
     assoc_id, paper_id, citation, doi, year, cohort, cohort_kind, nhanes_based,
     published_exposure = exposure, published_exposure_id = exposure_id,
@@ -120,27 +149,30 @@ studio_literature_check <- function(params, out_dir, source_dir, nhanes_db) {
     published_ci_lower = ci_lower, published_ci_upper = ci_upper, published_passed_fdr = passed_fdr,
     nhanes_code = code, nhanes_estimate = scan_estimate, nhanes_std_error = scan_std_error,
     nhanes_p_value = scan_p_value, nhanes_p_fdr = scan_p_fdr,
-    nhanes_k = if ("scan_k" %in% names(rows)) scan_k else NA_integer_,
-    nhanes_n = if ("scan_n_total" %in% names(rows)) scan_n_total else NA_real_,
-    measured_in_this_study, estimated_in_this_study, scan_direction, passes_fdr_here, verdict)
+    nhanes_k = scan_k, nhanes_n = scan_n_total,
+    measured_in_this_study, estimated_in_this_study, scan_direction, passes_fdr_here, verdict,
+    n_nhanes_variables = n_variables, other_nhanes_variables = other_variables)
   write_table(out, out_dir, "literature_check")
 
   checked <- out |> dplyr::filter(estimated_in_this_study)
   summary <- list(
     anchor = anchor, model = model, alpha = alpha,
     related_outcomes = use_related, nhanes_papers_included = include_nhanes_papers,
-    n_published = nrow(out), n_papers = length(unique(out$paper_id)),
+    n_published_findings = nrow(out), n_papers = length(unique(out$paper_id)),
     n_published_exposures = length(unique(out$published_exposure_id)),
     n_checked = nrow(checked),
     n_same_direction = sum(checked$verdict == "same direction"),
     n_opposite_direction = sum(checked$verdict == "opposite direction"),
-    n_null_here = sum(checked$verdict == "null in this scan"),
+    n_null_here = sum(startsWith(checked$verdict, "null in this scan")),
     n_not_measured = sum(!out$measured_in_this_study),
     n_not_estimated = sum(out$measured_in_this_study & !out$estimated_in_this_study),
     stats_version = STUDIO_LITERATURE_CHECK_VERSION,
     note = paste("Published findings for this phenotype, checked against this study's own estimates for the same exposure.",
                  "A null here does not refute the paper: populations, exposure contrasts and covariates differ, and a NHANES",
-                 "cross-section cannot see what a cohort with higher exposure can. It does say what this data shows."))
+                 "cross-section cannot see what a cohort with higher exposure can. It does say what these data show.",
+                 "One row per published finding; where more than one NHANES variable measures the same exposure (different",
+                 "cycles use different codes), the verdict is the best-measured one and the others are listed beside it.",
+                 "Read cohort_kind before weighing a record: some are reviews, not single cohorts."))
   write_run_info(out_dir, params, c(list(source_step = basename(source_dir), evidence_dir = basename(pq)), summary))
   invisible(out)
 }

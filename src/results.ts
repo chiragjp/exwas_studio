@@ -225,7 +225,9 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       published_in: [r.citation, r.year].filter(Boolean).join(" "),
       doi: r.doi || undefined,
       cohort: r.cohort || undefined,
+      cohort_kind: r.cohort_kind || undefined,
       this_scan: r.nhanes_estimate != null ? { estimate: r.nhanes_estimate, p_value: r.nhanes_p_value, p_fdr: r.nhanes_p_fdr, k: r.nhanes_k ?? undefined } : null,
+      other_variables_for_this_exposure: r.other_nhanes_variables || undefined,
       verdict: r.verdict,
       related_outcome: r.phenotype_relation === "related" ? r.published_phenotype : undefined,
     });
@@ -243,7 +245,7 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
         }, {}),
         same_direction: checked.filter((r) => r.verdict === "same direction").slice(0, topN).map(view),
         opposite_direction: checked.filter((r) => r.verdict === "opposite direction").map(view),
-        null_here: checked.filter((r) => r.verdict === "null in this scan").slice(0, topN * 2).map(view),
+        null_here: checked.filter((r) => String(r.verdict).startsWith("null in this scan")).slice(0, topN * 2).map(view),
         found_here_not_in_the_paper: checked.filter((r) => r.verdict === "this scan finds an association where the paper reported none").slice(0, topN).map(view),
         both_null: checked.filter((r) => r.verdict === "both null").slice(0, topN).map(view),
         not_measured: [...new Set(lc.filter((r) => r.measured_in_this_study !== true).map((r) => String(r.published_exposure)))].slice(0, topN * 2),
