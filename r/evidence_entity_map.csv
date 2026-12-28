@@ -60,3 +60,24 @@ BPXDI1,EAO-0147,same,diastolic blood pressure
 BPXDI1,EAO-0457,related,systolic blood pressure (where most of the chemical literature sits)
 BPQ020,EAO-0238,same,told by a doctor they had hypertension -> Hypertension
 LBXCRP,EAO-0134,same,CRP / hs-CRP (its literature is ambient air only: expect no studies of any biomarker pair)
+LBXPFOA,EAX-0584,same,PFOA 2003-2012 (entity has no curie; 53 literature associations)
+LBXNFOA,EAX-0584,same,n-PFOA 2015-2020 - the same chemical as LBXPFOA
+LBXPFOS,EAX-0585,same,PFOS 2003-2012 (entity has no curie; 48 associations)
+LBXMFOS,EAX-0585,same,Sm-PFOS 2015-2020 - the same chemical as LBXPFOS
+URXMHH,EAX-0446,same,MEHHP 23 associations; the curie path reaches only EAX-1039 (1)
+LBXPFNA,EAX-1135,same,PFNA 2003-2020 (22 associations)
+LBXMPAH,EAX-1591,same,Me-PFOSA-AcOH 2003-2020 (14)
+URXMBP,EAX-0470,same,mono-n-butyl phthalate 1999-2018 (12)
+URXMEP,EAX-0468,same,mono-ethyl phthalate 1999-2018 (10) - the TSH exposure
+LBXPFUA,EAX-1678,same,PFUnDA 2003-2020 (9)
+URXMOH,EAX-0449,same,MEOHP 6 associations; the curie path reaches only EAX-1043 (1)
+LBX167,EAX-1125,same,PCB-167 1999-2004 (5)
+URXMHP,EAX-0447,same,MEHP 4 associations; the curie path reaches only EAX-1056 (2)
+LBX118,EAX-1671,same,PCB 118 1999-2004 (4)
+URXMOP,EAX-1054,same,mono-n-octyl phthalate 1999-2010 (4)
+LBX128,EAX-1120,same,PCB congener 128 1999-2004 (3)
+LBX153,EAX-0560,same,PCB 153 1999-2004 (2)
+LBX156,EAX-1123,same,PCB-156 1999-2004 (2)
+LBX157,EAX-1124,same,PCB-157 1999-2004 (2)
+LBX170,EAX-0561,same,PCB 170 1999-2004 (2)
+LBX172,EAX-1127,same,PCB-172 1999-2004 (2)
