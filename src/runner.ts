@@ -78,6 +78,8 @@ export async function startRun(store: StudyStore, m: StudyManifest, step: Step, 
     stdio: ["ignore", logFd, logFd],
   });
   run.pid = child.pid;
+  // keeps an idle Mac awake until the step ends (not with the lid closed)
+  if (process.platform === "darwin" && child.pid) spawn("/usr/bin/caffeinate", ["-i", "-w", String(child.pid)], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
   step.runs.push(run);
   store.journal(m, "run", `${step.id} started (${opts.reason}); data ${run.data_fingerprint.nhanes?.name ?? "?"}.`);
   store.save(m);

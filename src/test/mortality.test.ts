@@ -10,6 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.js";
+import { makeExample } from "../example.js";
 import { renderManuscript } from "../paper.js";
 import { loadMeta, summarizeStep } from "../results.js";
 import { startRun } from "../runner.js";
@@ -52,6 +53,10 @@ test("mortality studies on the fixture", { skip: !hasR && "Rscript + nhanespewas
   const bySex = await finish(cm, "stratified", { models: [2], strata: [{ label: "men", criteria: "RIAGENDR == 1" }, { label: "women", criteria: "RIAGENDR == 2" }], null_splits: 3 });
   const hs = studio.store.readOutput<any[]>(cm, bySex, "heterogeneity")!.find((r) => r.exposure === "LBXBCD");
   assert.ok(hs.p_heterogeneity > 0.001 && hs.stratum_slopes.split(";").every((x: string) => Number(x) > 0.3), JSON.stringify(hs));
+  for (const st of [cm.steps[0], lag, bySex]) {
+    const ex = await makeExample(studio.store, cm, st, "LBXBCD");
+    assert.ok(ex.reproduced && ex.checks.length === (st === bySex ? 2 : 1), JSON.stringify(ex));
+  }
   const half = await finish(cm, "replication", { source_step_id: cm.steps[0].id, discovery: ["A", "C", "E"], replication: ["B", "D", "F"] });
   assert.ok((summarizeStep(studio.store, cm, half)!.extra!.replicated as any[]).some((r) => r.target === "LBXBCD"));
   const manD = await studio.manhattan(cm, cm.steps[0], { rankBy: "r2", draw: true });

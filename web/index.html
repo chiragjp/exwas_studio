@@ -52,6 +52,9 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
 .pick { position:relative; } #lead { width:290px; max-width:80vw; }
 #leads { position:absolute; z-index:3; top:100%; left:0; width:440px; max-width:90vw; max-height:340px; overflow:auto; background:var(--surface); border:1px solid var(--axis); border-radius:6px; box-shadow:0 3px 12px #0003; }
 #leads div { display:flex; justify-content:space-between; gap:12px; padding:6px 10px; cursor:pointer; } #leads div[aria-selected=true], #leads div:hover { background:var(--band); } #leads small { color:var(--ink2); white-space:nowrap; } #leads p { margin:0; padding:6px 10px; color:var(--ink2); }
+a { color:var(--hit); } #why { border-left:3px solid var(--hit); padding:3px 0 3px 10px; margin:0 0 12px; } #why.old { border-color:var(--axis); } #why b { font-weight:600; } #why p { margin:0; } #why small { color:var(--ink2); font-size:12px; }
+.ref { font:inherit; font-size:12px; padding:0 6px; border-radius:9px; color:var(--hit); border-color:var(--grid); } .ref[aria-current=true] { border-color:var(--hit); }
+#paper h3 { font-size:15px; margin:18px 0 6px; } #paper h4 { font-size:14px; margin:14px 0 4px; } #paper .text { max-width:76ch; } #paper .text p { margin:0 0 10px; } #paper table { margin:8px 0 12px; } #paper td, #paper th { white-space:normal; position:static; } #paper tbody tr { cursor:default; } #paper .wide { overflow-x:auto; } .todo { background:color-mix(in oklab, var(--pos) 18%, transparent); border-radius:3px; padding:0 3px; } #gaps { margin:0 0 14px; padding-left:18px; }
 .new { position:relative; margin-left:auto; } code { font-size:12px; }
 </style>
 </head>
@@ -68,7 +71,15 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
 </header>
 <main>
 <div>
+  <div class="row"><div class="seg" id="tab" role="group" aria-label="Show"><button data-v="plot" aria-pressed="true">Plot</button><button data-v="paper" aria-pressed="false">Paper</button></div></div>
+  <div class="card" id="paper" hidden>
+    <div class="row"><div><h2>Paper draft</h2><p class="sub" id="paperSub" style="margin:0"></p></div>
+      <button id="write" style="margin-left:auto">Draft the paper</button><a id="paperGet" hidden>Download (Markdown)</a></div>
+    <div id="paperGaps"></div><div class="text" id="paperText"></div>
+  </div>
+  <div id="plot">
   <div class="card">
+    <div id="why" hidden></div>
     <div class="row">
       <div class="seg" id="view" role="group" aria-label="Plot">
         <button data-v="correlation">Manhattan by correlation</button><button data-v="category">Manhattan by category</button><button data-v="volcano">Volcano</button></div>
@@ -88,9 +99,10 @@ th:first-child, td:first-child { text-align:left; white-space:normal; min-width:
     <div class="card"><h2>Selected</h2><div id="detail"><p class="sub">Click a point or a row.</p></div></div>
     <div class="card"><h2>All results</h2><div class="scroll"><table><thead><tr><th>Variable</th><th>Estimate</th><th>p</th><th>R²</th><th>r with lead</th></tr></thead><tbody id="rows"></tbody></table></div></div>
   </div>
+  </div>
 </div>
 <section class="card" id="chat" aria-label="Chat">
-  <div><h2>Ask the studio</h2><button id="fresh" hidden>New chat</button></div>
+  <div><div><h2>Ask the studio</h2><small id="using" style="color:var(--ink2)"></small></div><button id="fresh" hidden>New chat</button></div>
   <div id="log" aria-live="polite"></div>
   <form id="ask"><textarea id="msg" rows="1" placeholder="Ask a question about these associations" aria-label="Message"></textarea><button id="send">Send</button></form>
 </section>
@@ -124,14 +136,14 @@ async function loadStudies(pick) {
   await loadStudy();
 }
 async function loadStudy(openStep) {
-  S.lead = null;
-  S.study = await api("studies/" + esc($("study").value)); watch();
+  S.lead = null; S.shown = null;
+  S.study = await api("studies/" + esc($("study").value)); watch(); if (!$("paper").hidden) loadPaper().catch((e) => say(e.message, true));
   const steps = S.study.steps;
   if (!steps.length) { S.data = null; draw(); options($("step"), []); say(S.study.running.length ? "The first scan is running. It takes a few minutes and opens here when it finishes." : "This study has no results to plot yet."); return; }
   options($("step"), steps.map((s) => [s.id, `${s.id} ${s.title}`]), openStep);
   await loadStep();
 }
-async function loadStep() { setStep(S.study.steps.find((x) => x.id === $("step").value)); S.sel = null; await loadData(); }
+async function loadStep() { S.shown = null; setStep(S.study.steps.find((x) => x.id === $("step").value)); S.sel = null; await loadData(); }
 function setStep(s, model, stratum) {
   options($("model"), s.models.map((n) => [n, `${n}. ${MODELS[n] ?? ""}`]), model ?? (s.models.includes(S.study.primary_model) ? S.study.primary_model : s.models[0]));
   // the atlas has no per-cycle sample sizes, so no R²
@@ -154,6 +166,19 @@ async function loadData(notice = "") {
   }
   finally { clearInterval(clock); if (mine === S.req) $("chart").style.opacity = 1; }
 }
+// what the plot shows and which question it belongs to
+const cut = (t, n = 160) => (t.length > n ? t.slice(0, n - 1) + "…" : t);
+function why() {
+  const box = $("why"), s = S.study?.steps.find((x) => x.id === $("step").value); box.hidden = !s; if (!s) return;
+  const q = S.shown ?? s.asked, last = C.asked?.study === S.study.id ? C.asked : null, stale = last && q !== last.text.slice(0, 500) && q !== last.text;
+  const spec = [s.criteria ? `people with ${s.criteria}` : S.study.population.label, `adjusted for ${(MODELS[$("model").value] ?? "").replace(/^./, (c) => c.toLowerCase())}${s.extra_covariates.length ? ` + ${s.extra_covariates.join(", ")}` : ""}`.replace("adjusted for unadjusted", "unadjusted"),
+    ...(s.exclude_first_years ? [`first ${s.exclude_first_years} years of follow-up left out`] : []), ...(s.series ? [`cycles ${s.series.join(", ")}`] : []), ...($("stratumBox").hidden ? [] : [`group: ${$("stratum").value}`]), ...(s.n_targets ? [`${s.n_targets} chosen variable${s.n_targets === 1 ? "" : "s"}${s.targets_from ? ` (hits of ${s.targets_from})` : ""}`] : [])];
+  box.className = stale ? "old" : "";
+  box.replaceChildren(el("p", {}, ...(q ? [S.shown ? "Shown for your question: " : "Run for your question: ", el("b", {}, `“${cut(q)}”`)] : [el("b", {}, "Not from a chat question")])),
+    ...(stale ? [el("p", {}, C.stop ? `Your latest question, “${cut(last.text, 90)}”, has not changed the plot yet.` : `This is not the plot for your latest question, “${cut(last.text, 90)}”.`)] : []),
+    el("small", {}, `${s.id} ${s.title}: ${spec.join("; ")}`));
+  for (const b of document.querySelectorAll(".ref")) b.setAttribute("aria-current", String(b.dataset.study === S.study.id && b.dataset.step === s.id));
+}
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { say(e.message, true); } };
 
 function ticks(lo, hi, n = 5) {
@@ -168,7 +193,7 @@ function mix(r) { return `color-mix(in oklab, var(${r >= 0 ? "--pos" : "--neg"})
 function draw() {
   for (const b of $("view").children) b.setAttribute("aria-pressed", b.dataset.v === S.view);
   for (const b of $("rank").children) b.setAttribute("aria-pressed", b.dataset.v === S.rank);
-  $("chart").querySelector("svg")?.remove();
+  $("chart").querySelector("svg")?.remove(); why();
   const d = S.data; $("reset").hidden = !S.lead; if (document.activeElement !== $("lead")) showLead(); $("save").disabled = !d || S.view === "volcano";
   $("save").title = S.view === "volcano" ? "Ask the studio in chat for a volcano figure (make_figure)" : "";
   if (!d) { $("rows").replaceChildren(); $("title").textContent = $("subtitle").textContent = ""; $("legend").replaceChildren(); return; }
@@ -269,8 +294,54 @@ function detail() {
     el("p", { class: "sub" }, `${nameOf(p)} (${p.target})`),
     el("table", {}, el("tbody", {}, row("Category", p.group), isHR(p) ? row("Hazard ratio (95% CI)", `${f(Math.exp(p.estimate))} (${f(Math.exp(p.estimate - 1.96 * p.std_error))} to ${f(Math.exp(p.estimate + 1.96 * p.std_error))})`) : row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), ...(isHR(p) ? [row("Deaths", p.n_events?.toLocaleString() ?? "–")] : []), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
       row(`Spearman r with ${d.lead}`, p.target === d.lead ? "this is the lead" : p.r === null ? "too few shared people" : `${f(p.r)} (${p.n_pairs.toLocaleString()} people)`))),
-    ...(p.target === d.lead ? [] : [el("p", {}, el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost"))]));
+    el("p", { class: "row", style: "margin:12px 0 0" }, ...(p.target === d.lead ? [] : [el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost")]), el("button", { onclick: () => example(p) }, "Reproducible example")), el("div", { id: "ex" }));
+  showExample();
 }
+
+// one association as a folder that others can run; it is run once here to check the numbers
+const EX = new Map(), exKey = (t) => [S.study.id, $("step").value, $("model").value, t].join("|");
+async function example(p) {
+  const k = exKey(p.target); if (EX.get(k)?.busy) return;
+  EX.set(k, { busy: true }); showExample();
+  try { EX.set(k, await api(`studies/${esc(S.study.id)}/${esc($("step").value)}/example?variable=${esc(p.target)}&model=${$("model").value}`, "POST")); } catch (e) { EX.set(k, { error: e.message }); }
+  showExample();
+}
+function showExample() {
+  const p = S.data?.points.find((x) => key(x) === S.sel), box = $("ex"); if (!p || !box) return;
+  const x = EX.get(exKey(p.target)); if (!x) { box.replaceChildren(); return; }
+  if (x.busy) { box.replaceChildren(el("p", { class: "sub" }, "Writing the example and running it once to check the numbers…")); return; }
+  if (x.error) { box.replaceChildren(el("p", { class: "oops" }, x.error)); return; }
+  const c = x.checks[0], bad = x.checks.filter((r) => !r.match).length;
+  box.replaceChildren(el("p", { class: x.reproduced ? "" : "oops" }, x.reproduced ? `Reproduced from the raw data in ${x.seconds} s: ${x.checks.length === 1 ? `estimate ${f(c.rerun, 4)}, the same as reported` : `all ${x.checks.length} estimates are the same as reported`}.` : `Not reproduced: ${bad} of ${x.checks.length} estimates differ from the reported ones.`),
+    el("p", {}, ...(x.archive ? [el("a", { href: `/api/studies/${esc(S.study.id)}/examples/${esc(x.name)}.tar.gz`, download: "" }, "Download the example"), el("br")] : []), el("small", { class: "sub" }, `Script, settings, engine and expected numbers, without NHANES data. Also in ${x.folder}`)));
+}
+function showTab(v) { for (const b of $("tab").children) b.setAttribute("aria-pressed", b.dataset.v === v); $("plot").hidden = v !== "plot"; $("paper").hidden = v !== "paper"; if (v === "plot" && S.data) draw(); }
+$("tab").addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v) return; showTab(v); if (v === "paper") await loadPaper(); }));
+async function loadPaper() {
+  if (!S.study) return;
+  const id = S.study.id, p = await api(`studies/${esc(id)}/paper`); if (S.study.id !== id) return;
+  const n = p.written.length, cites = (p.text.match(/\[citation needed/g) ?? []).length;
+  $("paperSub").textContent = n ? `Draft to check, not a finished paper. Methods and tables come from what ran. ${cites} citation${cites === 1 ? "" : "s"} needed.` : "Not written yet. Methods, tables and the analysis log below come from what ran.";
+  $("write").textContent = n ? "Revise the draft" : "Draft the paper"; $("paperGet").hidden = false; $("paperGet").href = `/api/studies/${esc(id)}/manuscript.md`; $("paperGet").setAttribute("download", "");
+  const todo = [...p.gaps.map((g) => `${g.check}: ${g.detail}`), ...p.unresolved.map((u) => `Number without a result: ${u}`)];
+  $("paperGaps").replaceChildren(...(todo.length ? [el("b", {}, "Before this is ready"), el("ul", { id: "gaps" }, ...todo.map((t) => el("li", {}, t)))] : []));
+  $("paperText").replaceChildren(...paperNodes(p.text));
+}
+// the manuscript's Markdown, as text nodes: headings, lists, tables, paragraphs
+function paperNodes(text) {
+  const out = []; let list = null, table = null;
+  for (const l of text.replace(/<!--[^]*?-->/g, "").split("\n")) {
+    const h = l.match(/^(#+)\s+(.*)/), b = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/), row = /^\s*\|.*\|\s*$/.test(l);
+    if (row) { if (/^[\s|:-]+$/.test(l)) continue; const cells = l.trim().slice(1, -1).split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|")); if (!table) { table = el("table"); out.push(el("div", { class: "wide" }, table)); table.append(el("thead", {}, el("tr", {}, ...cells.map((c) => rich(el("th"), c)))), el("tbody")); } else table.lastChild.append(el("tr", {}, ...cells.map((c) => rich(el("td"), c)))); continue; }
+    table = null;
+    if (b) { if (!list) out.push(list = el("ul")); list.append(rich(el("li"), b[1])); continue; }
+    if (!l.trim()) continue; list = null;
+    out.push(h ? rich(el(h[1].length === 1 ? "h2" : h[1].length === 2 ? "h3" : "h4"), h[2]) : rich(el("p"), l));
+  }
+  return out;
+}
+function rich(node, text) { for (const part of text.split(/(\[citation needed[^\]]*\]|\*\*\[\[[^\]]*\]\]\*\*)/)) /^(\[citation|\*\*\[\[)/.test(part) ? node.append(el("span", { class: "todo" }, part.replace(/\*\*/g, ""))) : inline(node, part, false); return node; }
+$("write").addEventListener("click", () => { if (C.stop) return; if ($("write").textContent.startsWith("Revise")) { $("msg").value = "Revise the paper: "; $("msg").focus(); } else ask("Draft the paper for this study."); });
 
 for (const [id, k] of [["view", "view"], ["rank", "rank"]]) $(id).addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v || S[k] === v) return; S[k] = v; if (k === "rank") await loadData(); else draw(); }));
 $("study").addEventListener("change", guard(() => loadStudy())); $("step").addEventListener("change", guard(loadStep));
@@ -313,16 +384,27 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".new")) $("fo
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => S.data && draw(), 150); });
 
 // ---- chat: runs the studio's tools through Claude Code on this computer
-const DOING = { find_variable: "Looking up variables", study_new: "Starting a study", study_list: "Listing studies", study_open: "Opening the study", study_status: "Checking the study", add_analysis: "Running an analysis", run_step: "Re-running a step", get_results: "Reading results", compare_steps: "Comparing steps", profile_ranges: "Computing exposure ranges", make_figure: "Drawing a figure", study_note: "Adding a note", show_plot: "Changing the plot", wait_for_step: "Waiting for the analysis" };
-const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?"];
-const C = { id: null, sent: false, stop: null, watching: new Map(), timer: 0 };
+const DOING = { find_variable: "Looking up variables", study_new: "Starting a study", study_list: "Listing studies", study_open: "Opening the study", study_status: "Checking the study", add_analysis: "Running an analysis", run_step: "Re-running a step", get_results: "Reading results", compare_steps: "Comparing steps", profile_ranges: "Computing exposure ranges", make_figure: "Drawing a figure", make_example: "Making a reproducible example", paper_methods: "Writing the Methods", paper_write: "Writing a section", paper_render: "Putting the paper together", study_note: "Adding a note", show_plot: "Changing the plot", wait_for_step: "Waiting for the analysis" };
+const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?", "Draft the paper for this study."];
+const C = { asked: null, id: null, sent: false, stop: null, watching: new Map(), timer: 0 };
 const log = $("log"), addLog = (node) => { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; log.append(node); if (low) log.scrollTop = log.scrollHeight; return node; };
 function newChat() {
-  C.stop?.(); C.id = crypto.randomUUID(); C.sent = false; $("fresh").hidden = true;
+  C.stop?.(); C.id = crypto.randomUUID(); C.sent = false; C.asked = null; if (S.study) why(); $("fresh").hidden = true;
   log.replaceChildren(el("p", { class: "sub" }, "Ask a question or name an analysis. The studio plans the analyses, runs them in the open study, and reports what held up and what did not. Results open in the plot as they finish."), ...TRY.map((t) => { const b = el("button", { class: "try" }, t); b.addEventListener("click", () => ask(t)); return b; }));
 }
-// a little Markdown, always as text nodes: paragraphs, bullets, **bold**, `code`
-function inline(node, text) { for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) node.append(/^\*\*.+\*\*$/.test(part) ? el("b", {}, part.slice(2, -2)) : /^`.+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part); return node; }
+// a step named in the chat opens its plot; steps without one (replication, evidence) stay text
+const inPlot = (id) => S.study?.steps.some((x) => x.id === id);
+function stepRef(id, label, q) {
+  const b = el("button", { class: "ref", type: "button", "data-study": S.study.id, "data-step": id, title: `Show the plot of ${id}` }, label), study = S.study.id;
+  b.addEventListener("click", guard(async () => { showTab("plot"); if (S.study.id !== study) await loadStudies(study); if (!inPlot(id)) S.study = await api("studies/" + esc(study)); await loadStudy(id); S.shown = q ?? null; why(); }));
+  return b;
+}
+// a little Markdown, always as text nodes: paragraphs, bullets, **bold**, `code`, and step ids as links
+function inline(node, text, refs = true) {
+  const plain = (t) => (refs ? t.split(/\b(s\d{2})\b/).map((x, i) => (i % 2 && inPlot(x) ? stepRef(x, x, C.asked?.text) : x)) : [t]);
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) node.append(...(/^\*\*.+\*\*$/.test(part) ? [el("b", {}, ...plain(part.slice(2, -2)))] : /^`.+`$/.test(part) ? [el("code", {}, part.slice(1, -1))] : plain(part)));
+  return node;
+}
 function markdown(box, text) {
   const out = []; let list = null;
   for (const l of text.split("\n")) { const b = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/); if (b) { if (!list) out.push(list = el("ul")); list.append(inline(el("li"), b[1])); } else { list = l.trim() ? null : list; if (l.trim()) out.push(inline(el("p"), l.replace(/^#+\s*/, ""))); } }
@@ -338,14 +420,14 @@ async function showPlot(p) {
   if (S.study?.id !== p.study) await loadStudies(p.study); else S.study = await api("studies/" + esc(p.study));
   const st = S.study.steps.find((x) => x.id === p.step); if (!st) return;
   options($("step"), S.study.steps.map((x) => [x.id, `${x.id} ${x.title}`]), p.step); setStep(st, p.model, p.stratum);
-  S.view = p.view; S.rank = p.rank_by; S.lead = p.lead; S.sel = p.lead ? p.lead + "|expo" : null; await loadData();
+  S.shown = C.asked?.text ?? null; showTab("plot"); S.view = p.view; S.rank = p.rank_by; S.lead = p.lead; S.sel = p.lead ? p.lead + "|expo" : null; await loadData();
 }
 // steps that run in the background: look every few seconds, open each when it finishes
 function watch() {
   const now = new Map((S.study.running ?? []).map((s) => [s.id, s])), id = S.study.id;
   for (const [k, s] of C.watching) if (s.study === id && !now.has(k)) {
     C.watching.delete(k); const bad = S.study.failed.find((x) => x.id === k), can = S.study.steps.some((x) => x.id === k);
-    addLog(el("div", { class: bad ? "act bad" : "act" }, bad ? `${k} ${s.title} failed: ${bad.error}` : `${k} ${s.title} finished`));
+    addLog(el("div", { class: bad ? "act bad" : "act" }, ...(bad ? [`${k} ${s.title} failed: ${bad.error}`] : [can ? stepRef(k, k, S.study.steps.find((x) => x.id === k).asked) : k, ` ${s.title} finished`])));
     if (!bad && can) guard(() => loadStudy(k))();
   }
   for (const [k, s] of now) if (!C.watching.has(k)) C.watching.set(k, { ...s, study: id });
@@ -355,8 +437,8 @@ function watch() {
 async function ask(text) {
   text = text.trim(); if (!text || C.stop) return;
   if (!C.sent) log.replaceChildren(); $("fresh").hidden = false; $("msg").value = "";
-  addLog(el("div", { class: "me" }, text)); log.scrollTop = log.scrollHeight;
-  const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop";
+  C.asked = { text, study: S.study?.id }; addLog(el("div", { class: "me" }, text)); log.scrollTop = log.scrollHeight;
+  const stopper = new AbortController(), chat = C.id; C.stop = () => stopper.abort(); $("send").textContent = "Stop"; $("write").disabled = true; if (S.study) why();
   let box = null, said = "", tools = new Map(), wait = addLog(el("div", { class: "act on" }, "Thinking")), doing = "Thinking", last = Date.now();
   // always say what is going on and for how long
   let tick = Date.now();
@@ -379,21 +461,26 @@ async function ask(text) {
       for (const l of lines) { const e = JSON.parse(l);
         if (C.id !== chat) return;
         last = Date.now();
-        if (e.type === "status") { doing = e.text; C.sent = true; }
+        if (e.type === "model") { localStorage.setItem("model", e.model); $("using").textContent = `${e.model}, through Claude Code`; }
+        else if (e.type === "status") { doing = e.text; C.sent = true; }
         else if (e.type === "text") { doing = "Writing"; wait.remove(); C.sent = true; if (!box) { if (!e.text.trim()) continue; box = addLog(el("div")); said = ""; } said += e.text; const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; markdown(box, said); if (low) log.scrollTop = log.scrollHeight; }
         else if (e.type === "tool") { wait.remove(); C.sent = true; box = null; doing = "Working"; if (e.note) addLog(el("div", { class: "note" }, e.note)); tools.set(e.id, addLog(el("div", { class: "act on" }, DOING[e.name] ?? e.name))); }
-        else if (e.type === "tool_done") { const t = tools.get(e.id); if (t) { t.className = e.ok ? "act" : "act bad"; if (e.step) t.textContent += ` (${e.step})`; if (!e.ok) t.title = e.error; }
-          try { if (e.plot) await showPlot(e.plot); else if (e.study) await openStudy(e.study); else if (e.step && S.study) await openStudy(S.study.id, e.step); } catch (x) { say(x.message, true); }
+        else if (e.type === "tool_done") { const t = tools.get(e.id); if (t) { t.className = e.ok ? "act" : "act bad"; if (e.step) t.append(" ", e.step); if (!e.ok) t.title = e.error; }
+          try { if (e.plot) await showPlot(e.plot); else if (e.study) await openStudy(e.study); else if (e.step && S.study) await openStudy(S.study.id, e.step);
+            if (e.study && C.asked) C.asked.study = S.study?.id;
+            if (t && e.step && inPlot(e.step)) { t.lastChild.remove(); t.append(stepRef(e.step, e.step, text)); }
+            if (e.name === "paper_write" || e.name === "paper_render") { showTab("paper"); await loadPaper(); } } catch (x) { say(x.message, true); }
           doing = "Thinking"; last = Date.now(); addLog(wait); }
         else if (e.type === "done") { ended = true; if (!e.ok) oops(e.error); } }
     }
     if (!ended) oops("The reply was cut off. Is the page's server still running?");
   } catch (e) { if (C.id === chat) e.name === "AbortError" ? addLog(el("div", { class: "act bad" }, "Stopped. Analyses that already started keep running.")) : oops(e.message); }
-  finally { clearInterval(clock); wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; }
+  finally { clearInterval(clock); wait.remove(); for (const t of tools.values()) if (t.className === "act on") t.className = "act bad"; C.stop = null; $("send").textContent = "Send"; $("write").disabled = false; if (S.study) why(); }
 }
 $("ask").addEventListener("submit", (e) => { e.preventDefault(); C.stop ? C.stop() : ask($("msg").value); });
 $("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!C.stop) ask($("msg").value); } });
 $("fresh").addEventListener("click", newChat);
+$("using").textContent = localStorage.getItem("model") ? `Last answered by ${localStorage.getItem("model")}, through Claude Code` : "Runs through Claude Code; shows the model once it answers";
 newChat();
 guard(loadStudies)();
 </script>

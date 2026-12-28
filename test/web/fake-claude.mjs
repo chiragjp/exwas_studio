@@ -19,7 +19,7 @@ const allowed = arg("--allowedTools").split(",");
 const client = new Client({ name: "fake-claude", version: "0" });
 await client.connect(new StdioClientTransport({ ...conf, stderr: "ignore" }));
 const listed = (await client.listTools()).tools.map((t) => t.name);
-out({ type: "system", subtype: "init", tools: listed });
+out({ type: "system", subtype: "init", model: "claude-test", tools: listed });
 const calls = JSON.parse(input.slice(input.indexOf("</page>") + 7));
 let n = 0;
 for (const [name, args] of calls) {

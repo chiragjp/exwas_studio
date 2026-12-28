@@ -72,6 +72,8 @@ export interface Step {
   title: string;
   rationale: string;
   prespecified: boolean;
+  /** The chat question that this step was run for. */
+  asked?: string;
   created_at: string;
   params: Record<string, unknown>;
   runs: RunRecord[];
@@ -267,6 +269,7 @@ export class StudyStore {
       title: s.title,
       rationale: s.rationale,
       prespecified: s.prespecified,
+      ...(this.cfg.question ? { asked: this.cfg.question } : {}),
       created_at: nowIso(),
       params: s.params,
       runs: [],
