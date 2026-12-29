@@ -208,9 +208,10 @@ export function createServer(cfg: StudioConfig): McpServer {
 - dose_response: exposures as survey-weighted quartiles (or quantile_breaks) vs the lowest.
 - vibration: re-estimate across all 9 adjustment models to show sensitivity to model choice.
 - ranges: exposure percentiles for a demographic profile (profile {age, sex, ethnicity?, pir?}; targets or category), e.g. for the exposures that came up in a scan.
-- evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support), and against CTD (ctdbase.org): curated chemical-disease links, the chemical's interacting genes and its enriched pathways. CTD has no direction and no population: it speaks to biological plausibility, never to whether an association replicates.`,
+- evidence: triangulate a finished step's hits against the published literature in the Exposome Evidence Atlas (papers, independent cohorts, direction agreement, with NHANES-based papers excluded for "external" support), and against CTD (ctdbase.org): curated chemical-disease links, the chemical's interacting genes and its enriched pathways. CTD has no direction and no population: it speaks to biological plausibility, never to whether an association replicates.
+- literature_check: the reverse lookup. Instead of starting from this study's hits, it starts from every published finding the atlas holds for the study's phenotype, maps each published exposure back to the NHANES variable that measures it, and reports what a finished scan says about it - including the nulls. Use it to answer "the literature says X moves this outcome; what do these data say?", which the evidence step cannot answer because it only looks up associations that already passed a filter.`,
       inputSchema: {
-        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence", "ranges"]),
+        type: z.enum(["scan", "replication", "stratified", "sensitivity", "dose_response", "vibration", "evidence", "literature_check", "ranges"]),
         title: z.string().describe("Short name, e.g. 'Full ExWAS in pregnant women'"),
         rationale: z.string().describe("Why this analysis: what question it answers or what bias it addresses"),
         prespecified: z.boolean().describe("true if planned before seeing results of this study; false if exploratory/data-driven"),
@@ -222,7 +223,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         criteria: z.string().optional().describe("Extra inclusion criteria for this step (combined with the study population)"),
         extra_covariates: z.array(z.string()).optional().describe("Additional adjustment variables, e.g. ['BMXBMI','LBXCOT']"),
         strata: z.array(z.object({ label: z.string(), criteria: z.string() })).optional().describe("For stratified: e.g. [{label:'men',criteria:'RIAGENDR == 1'},{label:'women',criteria:'RIAGENDR == 2'}]"),
-        source_step_id: z.string().optional().describe("For replication: the scan to split. For evidence: the step whose hits to look up"),
+        source_step_id: z.string().optional().describe("For replication: the scan to split. For evidence: the step whose hits to look up. For literature_check: the scan whose estimates to read"),
         filter: z.enum(["fdr", "bonferroni", "nominal", "all"]).optional().describe("For evidence: which hits of the source step (default fdr)"),
         source_model: z.number().int().min(1).max(9).optional().describe("For evidence: model of the source step (default primary)"),
         max_targets: z.number().int().optional().describe("For evidence: at most this many hits (default 100)"),
@@ -446,7 +447,7 @@ export function createServer(cfg: StudioConfig): McpServer {
         const m = studio.study();
         const s = studio.store.getStep(m, a.step_id);
         const rows = loadMeta(studio.store, m, s);
-        if (!rows.length || ["replication", "evidence", "ranges"].includes(s.type)) throw new Error(`${s.id} (${s.type}) has nothing to plot${studio.store.lastRun(s)?.status === "running" ? " yet; it is still running" : ""}.`);
+        if (!rows.length || ["replication", "evidence", "literature_check", "ranges"].includes(s.type)) throw new Error(`${s.id} (${s.type}) has nothing to plot${studio.store.lastRun(s)?.status === "running" ? " yet; it is still running" : ""}.`);
         const strata = [...new Set(rows.map((r) => r.stratum).filter(Boolean))];
         if (strata.length && !strata.includes(a.stratum)) throw new Error(`Choose a stratum: ${strata.join(", ")}`);
         const model = chooseModel(m, rows, a.model);

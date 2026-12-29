@@ -214,6 +214,45 @@ export function summarizeStep(store: StudyStore, m: StudyManifest, step: Step, m
       },
     };
   }
+  if (step.type === "literature_check") {
+    const lc = store.readOutput<Record<string, any>[]>(m, step, "literature_check") ?? [];
+    const info = store.readOutput<Record<string, any>>(m, step, "run_info") ?? {};
+    const checked = lc.filter((r) => r.estimated_in_this_study === true);
+    const view = (r: Record<string, any>) => ({
+      published_exposure: r.published_exposure,
+      nhanes_variable: r.nhanes_code ?? null,
+      published: `${r.published_direction}${r.published_estimate != null && r.published_estimate !== "" ? ` (${r.published_estimate} ${r.published_metric})` : ""}`,
+      published_in: [r.citation, r.year].filter(Boolean).join(" "),
+      doi: r.doi || undefined,
+      cohort: r.cohort || undefined,
+      cohort_kind: r.cohort_kind || undefined,
+      this_scan: r.nhanes_estimate != null ? { estimate: r.nhanes_estimate, p_value: r.nhanes_p_value, p_fdr: r.nhanes_p_fdr, k: r.nhanes_k ?? undefined } : null,
+      other_variables_for_this_exposure: r.other_nhanes_variables || undefined,
+      verdict: r.verdict,
+      related_outcome: r.phenotype_relation === "related" ? r.published_phenotype : undefined,
+    });
+    return {
+      step: step.id, type: step.type, model: Number(step.params.model ?? 6), models_available: [], n_tests: lc.length,
+      n_fdr05: 0, n_bonferroni05: 0, n_nominal05: 0, top: [],
+      extra: {
+        n_published_findings: lc.length,
+        n_papers: new Set(lc.map((r) => r.paper_id)).size,
+        n_checked: checked.length,
+        verdicts: lc.reduce<Record<string, number>>((acc, r) => {
+          const k = String(r.verdict ?? "unknown");
+          acc[k] = (acc[k] ?? 0) + 1;
+          return acc;
+        }, {}),
+        same_direction: checked.filter((r) => r.verdict === "same direction").slice(0, topN).map(view),
+        opposite_direction: checked.filter((r) => r.verdict === "opposite direction").map(view),
+        null_here: checked.filter((r) => String(r.verdict).startsWith("null in this scan")).slice(0, topN * 2).map(view),
+        found_here_not_in_the_paper: checked.filter((r) => r.verdict === "this scan finds an association where the paper reported none").slice(0, topN).map(view),
+        both_null: checked.filter((r) => r.verdict === "both null").slice(0, topN).map(view),
+        not_measured: [...new Set(lc.filter((r) => r.measured_in_this_study !== true).map((r) => String(r.published_exposure)))].slice(0, topN * 2),
+        note: (info.note as string) ?? "Published findings for this phenotype, checked against this study's own estimate for the same exposure. A null here does not refute the paper: populations, exposure contrasts and covariates differ, and a cross-section of the US population cannot see what a highly exposed cohort can. It does say what these data show, which a paper reporting only its own significant result never does.",
+      },
+    };
+  }
   const rows = loadMeta(store, m, step);
   if (!rows.length && step.type !== "replication") return null;
   const base = summarizeMeta(m, step, rows, model, topN);

@@ -33,7 +33,7 @@ STUDIO_ENGINE_VERSION <- "0.2.0"
 # Statistics versions, one per step family. Bump a family's number only when a change
 # can alter its numbers; the studio marks steps stale on these, not on any engine edit.
 # (scan covers sensitivity, dose_response and vibration.)
-STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 3L, ranges = 2L)
+STUDIO_STATS_VERSION <- list(atlas_seed = 1L, scan = 1L, stratified = 3L, replication = 1L, evidence = 3L, literature_check = 1L, ranges = 2L)
 
 # Atlas model numbering: the index of the scenario in nhanespewas::adjustment_models.
 ATLAS_SCENARIOS <- c(
@@ -56,6 +56,7 @@ local({
   here <- unlist(lapply(sys.frames(), function(f) f$ofile))
   source(file.path(dirname(utils::tail(here, 1)), "studio_mortality.R"), local = globalenv())
   source(file.path(dirname(utils::tail(here, 1)), "studio_ctd.R"), local = globalenv())
+  source(file.path(dirname(utils::tail(here, 1)), "studio_literature_check.R"), local = globalenv())
 })
 
 studio_log <- function(...) {
@@ -1217,6 +1218,8 @@ studio_run_step <- function(step_dir) {
     studio_scan(params, out_dir, nhanes_db)
   } else if (type == "evidence") {
     studio_evidence(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
+  } else if (type == "literature_check") {
+    studio_literature_check(params, out_dir, file.path(dirname(step_dir), params$source_step), nhanes_db)
   } else if (type == "ranges") {
     studio_ranges(params, out_dir, nhanes_db, atlas_db)
   } else if (type == "replication") {

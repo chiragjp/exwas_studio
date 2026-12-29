@@ -48,6 +48,7 @@ export type StepType =
   | "dose_response"
   | "vibration"
   | "evidence"
+  | "literature_check"
   | "ranges";
 
 export interface RunRecord {
@@ -288,7 +289,7 @@ export class StudyStore {
     } as Record<string, unknown>;
     // The study population applies to every recomputed step unless the step
     // explicitly overrides it.
-    if (!["atlas_seed", "replication", "evidence"].includes(s.type) && full.criteria === undefined && m.population.criteria) {
+    if (!["atlas_seed", "replication", "evidence", "literature_check"].includes(s.type) && full.criteria === undefined && m.population.criteria) {
       full.criteria = m.population.criteria;
     }
     if (this.cfg.cores && full.cores === undefined) full.cores = this.cfg.cores;
@@ -379,8 +380,8 @@ quit(status = if (ok) 0 else 1)
 `;
 }
 
-export function statsFamily(type: StepType): "atlas_seed" | "scan" | "stratified" | "replication" | "evidence" | "ranges" {
-  return type === "atlas_seed" || type === "replication" || type === "evidence" || type === "ranges" || type === "stratified" ? type : "scan";
+export function statsFamily(type: StepType): "atlas_seed" | "scan" | "stratified" | "replication" | "evidence" | "literature_check" | "ranges" {
+  return type === "atlas_seed" || type === "replication" || type === "evidence" || type === "literature_check" || type === "ranges" || type === "stratified" ? type : "scan";
 }
 
 export function statsVersionFrom(engineSource: string, type: StepType): number {

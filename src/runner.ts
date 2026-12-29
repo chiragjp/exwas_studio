@@ -49,7 +49,8 @@ export async function startRun(store: StudyStore, m: StudyManifest, step: Step, 
 
   let sourceRunId: string | undefined;
   if (step.type === "evidence" && !cfg.evidenceDir && !cfg.ctdDir) throw new Error("Neither the Evidence Atlas parquet nor the CTD parquet was found. Build the atlas with exposomeql's `npm run atlas-etl` (into <data dir>/exposomeatlas/parquet) and CTD with `npx tsx scripts/ctd-etl.ts` (into <data dir>/ctd/parquet), or set EXWAS_STUDIO_EVIDENCE_DIR / EXWAS_STUDIO_CTD_DIR.");
-  if (step.type === "replication" || step.type === "evidence") {
+  if (step.type === "literature_check" && !cfg.evidenceDir) throw new Error("The Evidence Atlas parquet was not found. Build it with exposomeql's `npm run atlas-etl` (into <data dir>/exposomeatlas/parquet) or set EXWAS_STUDIO_EVIDENCE_DIR.");
+  if (step.type === "replication" || step.type === "evidence" || step.type === "literature_check") {
     const src = store.getStep(m, String(step.params.source_step_id));
     const srcRun = store.lastRun(src, "done");
     if (!srcRun) throw new Error(`${step.type} needs ${src.id} to have finished first.`);
