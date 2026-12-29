@@ -96,7 +96,7 @@ The page lists your studies and draws the volcano and Manhattan plots of any sca
 
 **Which question a plot belongs to.** The line above the plot names the question that its analysis was run for (stored with the step as `asked`), the people, the adjustment and any restriction, and says so when the plot is not the one for your latest question. Step ids in the chat (s04) are buttons that open that step's plot.
 
-**Reproducible example.** Select an association and press *Reproducible example* (or ask for one; tool `make_example`). The studio writes a small folder with the study's engine, the settings, the reported numbers and `example.R`, runs it once from the individual-level data, and says whether the numbers came back. The download holds no NHANES data. `run_all.R` still re-runs the whole study.
+**Reproducible example.** Ask the studio for one — it is offered as a prompt in the chat, and *Reproducible example* on a selected association asks the same question with that variable filled in (tool `make_example`). The studio writes a small folder with the study's engine, the settings, the reported numbers and `example.R`, runs it once from the individual-level data, and says whether the numbers came back; the chat reports the result and where the folder is. The folder holds no NHANES data. `run_all.R` still re-runs the whole study.
 
 **Paper.** The *Paper* tab shows the manuscript, with what is missing before it is ready. *Draft the paper* asks the agent to fill the gaps with analyses and write the sections. Numbers are filled in from the results, not typed. The agent cannot search the literature, so it marks `[citation needed: …]` except for papers that an `evidence` step returned. Rewritten sections keep their earlier text in `paper/history`.
 

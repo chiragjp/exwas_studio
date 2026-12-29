@@ -294,27 +294,13 @@ function detail() {
     el("p", { class: "sub" }, `${nameOf(p)} (${p.target})`),
     el("table", {}, el("tbody", {}, row("Category", p.group), isHR(p) ? row("Hazard ratio (95% CI)", `${f(Math.exp(p.estimate))} (${f(Math.exp(p.estimate - 1.96 * p.std_error))} to ${f(Math.exp(p.estimate + 1.96 * p.std_error))})`) : row("Estimate (95% CI)", `${f(p.estimate, 3)} (${f(p.estimate - 1.96 * p.std_error, 3)} to ${f(p.estimate + 1.96 * p.std_error, 3)})`), ...(isHR(p) ? [row("Deaths", p.n_events?.toLocaleString() ?? "–")] : []), row("p, FDR", `${fp(p.p)}, ${fp(p.p_fdr)}`), row("Survey cycles", p.k ?? "–"), row("Approximate partial R²", fr2(p.r2)),
       row(`Spearman r with ${d.lead}`, p.target === d.lead ? "this is the lead" : p.r === null ? "too few shared people" : `${f(p.r)} (${p.n_pairs.toLocaleString()} people)`))),
-    el("p", { class: "row", style: "margin:12px 0 0" }, ...(p.target === d.lead ? [] : [el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost")]), el("button", { onclick: () => example(p) }, "Reproducible example")), el("div", { id: "ex" }));
-  showExample();
+    el("p", { class: "row", style: "margin:12px 0 0" }, ...(p.target === d.lead ? [] : [el("button", { onclick: guard(() => orderBy(p.target)) }, "Put this leftmost")]), el("button", { onclick: () => ask(examplePrompt(p.target)) }, "Reproducible example")));
 }
 
-// one association as a folder that others can run; it is run once here to check the numbers
-const EX = new Map(), exKey = (t) => [S.study.id, $("step").value, $("model").value, t].join("|");
-async function example(p) {
-  const k = exKey(p.target); if (EX.get(k)?.busy) return;
-  EX.set(k, { busy: true }); showExample();
-  try { EX.set(k, await api(`studies/${esc(S.study.id)}/${esc($("step").value)}/example?variable=${esc(p.target)}&model=${$("model").value}`, "POST")); } catch (e) { EX.set(k, { error: e.message }); }
-  showExample();
-}
-function showExample() {
-  const p = S.data?.points.find((x) => key(x) === S.sel), box = $("ex"); if (!p || !box) return;
-  const x = EX.get(exKey(p.target)); if (!x) { box.replaceChildren(); return; }
-  if (x.busy) { box.replaceChildren(el("p", { class: "sub" }, "Writing the example and running it once to check the numbers…")); return; }
-  if (x.error) { box.replaceChildren(el("p", { class: "oops" }, x.error)); return; }
-  const c = x.checks[0], bad = x.checks.filter((r) => !r.match).length;
-  box.replaceChildren(el("p", { class: x.reproduced ? "" : "oops" }, x.reproduced ? `Reproduced from the raw data in ${x.seconds} s: ${x.checks.length === 1 ? `estimate ${f(c.rerun, 4)}, the same as reported` : `all ${x.checks.length} estimates are the same as reported`}.` : `Not reproduced: ${bad} of ${x.checks.length} estimates differ from the reported ones.`),
-    el("p", {}, ...(x.archive ? [el("a", { href: `/api/studies/${esc(S.study.id)}/examples/${esc(x.name)}.tar.gz`, download: "" }, "Download the example"), el("br")] : []), el("small", { class: "sub" }, `Script, settings, engine and expected numbers, without NHANES data. Also in ${x.folder}`)));
-}
+// The example is made by the studio itself, as a question in the chat, so the
+// chat says what it did and the answer stays beside the rest of the work.
+const examplePrompt = (target) => `Make a reproducible example of ${target} in step ${$("step").value} (model ${$("model").value}), run it, and tell me whether the numbers match and where the folder is.`;
+
 function showTab(v) { for (const b of $("tab").children) b.setAttribute("aria-pressed", b.dataset.v === v); $("plot").hidden = v !== "plot"; $("paper").hidden = v !== "paper"; if (v === "plot" && S.data) draw(); }
 $("tab").addEventListener("click", guard(async (e) => { const v = e.target.dataset?.v; if (!v) return; showTab(v); if (v === "paper") await loadPaper(); }));
 async function loadPaper() {
@@ -385,7 +371,7 @@ let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() 
 
 // ---- chat: runs the studio's tools through Claude Code on this computer
 const DOING = { find_variable: "Looking up variables", study_new: "Starting a study", study_list: "Listing studies", study_open: "Opening the study", study_status: "Checking the study", add_analysis: "Running an analysis", run_step: "Re-running a step", get_results: "Reading results", compare_steps: "Comparing steps", profile_ranges: "Computing exposure ranges", make_figure: "Drawing a figure", make_example: "Making a reproducible example", paper_methods: "Writing the Methods", paper_write: "Writing a section", paper_render: "Putting the paper together", study_note: "Adding a note", show_plot: "Changing the plot", wait_for_step: "Waiting for the analysis" };
-const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?", "Draft the paper for this study."];
+const TRY = ["Is the top finding real? Try to prove it wrong.", "Which of these hits are likely the same signal?", "Do these associations differ between men and women?", "Do the significant hits survive adjusting for BMI and smoking?", "Make a reproducible example of the top finding.", "Draft the paper for this study."];
 const C = { asked: null, id: null, sent: false, stop: null, watching: new Map(), timer: 0 };
 const log = $("log"), addLog = (node) => { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; log.append(node); if (low) log.scrollTop = log.scrollHeight; return node; };
 function newChat() {
